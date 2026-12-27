@@ -1,7 +1,7 @@
 import { TILE, WORLD_W, WORLD_H, COLS, ROWS } from './map.js';
 
 export function renderScene(ctx, cw, ch, state) {
-  const { map, player, hunter, sonar, bolts, droppedBolts, now, shake, jamTimer, replay, mode, mouseWorld, boltsLeft, slamBot } = state;
+  const { map, player, hunter, sonar, bolts, droppedBolts, now, shake, jamTimer, replay, mode, mouseWorld, boltsLeft, slamBot, showHunterBrain } = state;
 
   ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = '#040508';
@@ -364,6 +364,50 @@ export function renderScene(ctx, cw, ch, state) {
     }
   }
 
+  // Live HunterBayesAI belief map overlay (toggle with [H])
+  if (showHunterBrain && hunter && hunter.bel && mode === 'playing') {
+    const bel = hunter.bel;
+    let maxB = 1e-6;
+    for (let i = 0; i < bel.length; i++) if (bel[i] > maxB) maxB = bel[i];
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const v = bel[r * COLS + c] / maxB;
+        if (v < 0.06) continue;
+        ctx.fillStyle = `rgba(255, 42, 75, ${Math.min(0.42, v * 0.40)})`;
+        ctx.fillRect(c * TILE + 2, r * TILE + 2, TILE - 4, TILE - 4);
+      }
+    }
+    if (hunter.cutoffCell >= 0) {
+      const cr = (hunter.cutoffCell / COLS) | 0;
+      const cc = hunter.cutoffCell - cr * COLS;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(cc * TILE + 4, cr * TILE + 4, TILE - 8, TILE - 8);
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(hunter.x, hunter.y);
+      ctx.lineTo(cc * TILE + 20, cr * TILE + 20);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.5)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+    if (hunter.estThrowCell >= 0) {
+      const tr = (hunter.estThrowCell / COLS) | 0;
+      const tc = hunter.estThrowCell - tr * COLS;
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.75)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(tc * TILE + 12, tr * TILE + 12);
+      ctx.lineTo(tc * TILE + 28, tr * TILE + 28);
+      ctx.moveTo(tc * TILE + 28, tr * TILE + 12);
+      ctx.lineTo(tc * TILE + 12, tr * TILE + 28);
+      ctx.stroke();
+    }
+  }
+
   ctx.restore();
 
   // Faint directional edge arcs when player pings and an objective is outside ping range!
@@ -472,6 +516,32 @@ function drawReplay(ctx, map, replay) {
   const total = replay.playerPath.length;
   if (total < 2) return;
   const maxIdx = Math.min(total - 1, Math.floor(replay.progress * (total - 1)));
+
+  // Animated HunterBayesAI belief mist synced to replay scrubber!
+  if (replay.hunterBeliefs && replay.hunterBeliefs.length > 0 && replay.revealFull) {
+    const bIdx = Math.min(replay.hunterBeliefs.length - 1, Math.max(0, maxIdx - 1));
+    const snap = replay.hunterBeliefs[bIdx];
+    const q = snap.b;
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const v = q[r * COLS + c];
+        if (v < 16) continue;
+        ctx.fillStyle = `rgba(255, 42, 75, ${(v / 255) * 0.28})`;
+        ctx.fillRect(c * TILE + 2, r * TILE + 2, TILE - 4, TILE - 4);
+      }
+    }
+    if (snap.c >= 0) {
+      const cr = (snap.c / COLS) | 0;
+      const cc = snap.c - cr * COLS;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.78)';
+      ctx.lineWidth = 1.8;
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(cc * TILE + 5, cr * TILE + 5, TILE - 10, TILE - 10);
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+  }
 
   // Player cyan trail
   ctx.strokeStyle = 'rgba(92, 225, 230, 0.85)';

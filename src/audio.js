@@ -283,4 +283,16 @@ export class AudioEngine {
     this._noiseBurst(this.noise, t + 0.09, 0.018, 'bandpass', 1800, 750, 6.0, 0.35 * atten, pan, cutoff);
     this._subTone(t, 0.12, 82, 34, 0.26 * atten, pan, cutoff);
   }
+
+  // Low calculating growl/click telegraph when AI Hunter locks a graph cut-off!
+  hunterCutoff(playerX, portalInfo) {
+    const ac = this.unlock();
+    if (!ac) return;
+    const t = ac.currentTime;
+    const pan = this._pan(playerX, portalInfo.portalX);
+    const cutoff = portalInfo.los ? 2200 : 620;
+    const atten = Math.max(0.18, 1 - portalInfo.bfsTiles / 24);
+    this._subTone(t, 0.22, 108, 52, 0.32 * atten, pan, cutoff, 'triangle');
+    this._noiseBurst(this.pink, t + 0.03, 0.18, 'bandpass', 480, 190, 2.8, 0.22 * atten, pan, cutoff);
+  }
 }

@@ -12,6 +12,7 @@ import {
 import { AudioEngine } from './audio.js';
 import { SonarSystem } from './sonar.js';
 import { HunterAI } from './ai.js';
+import { HunterBayesAI } from './hunter-bayes.js';
 import { renderScene } from './render.js';
 import { BotController, createRandomGenome, validateChampion } from './bot.js';
 import { RawBotController, validateRawChampion } from './raw-bot.js';
@@ -30,6 +31,7 @@ const boltsLbl = document.getElementById('bolts-lbl');
 const timeLbl = document.getElementById('time-lbl');
 const statusLbl = document.getElementById('status-lbl');
 const botBtn = document.getElementById('bot-btn');
+const hunterBtn = document.getElementById('hunter-btn');
 const sndBtn = document.getElementById('snd-btn');
 const resetBtn = document.getElementById('reset-btn');
 
@@ -37,6 +39,7 @@ const keyMove = document.getElementById('key-move');
 const keyPing = document.getElementById('key-ping');
 const keyBolt = document.getElementById('key-bolt');
 const keyUse = document.getElementById('key-use');
+const keyBrain = document.getElementById('key-brain');
 
 const overlay = document.getElementById('overlay');
 const ovTag = document.getElementById('ov-tag');
@@ -119,8 +122,10 @@ fetch('./src/bot-weights.json')
 let runSeed = randomSeed();
 let bestDepth = Number(localStorage.getItem(BEST_DEPTH_KEY) || '0');
 let sectorIdx = 0;
+let hunterMode = localStorage.getItem('blind-sonar-hunter-mode') || 'bayes';
+let showHunterBrain = false;
 let map = createSector(0, runSeed);
-let hunter = new HunterAI(map);
+let hunter = hunterMode === 'bayes' ? new HunterBayesAI(map) : new HunterAI(map);
 let mode = 'idle';
 
 const player = { x: map.playerStart.x, y: map.playerStart.y, r: 9.5, stepDist: 0 };
@@ -213,6 +218,12 @@ function updateHud() {
   keyPing.classList.toggle('active', flashPing > 0);
   keyBolt.classList.toggle('active', flashBolt > 0);
   keyUse.classList.toggle('active', !!keys['KeyE']);
+  if (keyBrain) keyBrain.classList.toggle('active', showHunterBrain);
+  if (hunterBtn) {
+    hunterBtn.textContent = hunterMode === 'bayes' ? 'Охотник: ИИ' : 'Охотник: Скрипт';
+    hunterBtn.style.borderColor = hunterMode === 'bayes' ? 'rgba(255, 42, 75, 0.72)' : 'rgba(148, 163, 184, 0.25)';
+    hunterBtn.style.color = hunterMode === 'bayes' ? '#fda4af' : '#e2e8f0';
+  }
 }
 
 // Rank S no longer punishes pings! Rewards speed, zero alarms, zero cocoon blasts.
@@ -249,7 +260,7 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
   if (seedOverride) runSeed = seedOverride;
   sectorIdx = idx;
   map = createSector(sectorIdx, runSeed);
-  hunter = new HunterAI(map);
+  hunter = hunterMode === 'bayes' ? new HunterBayesAI(map) : new HunterAI(map);
   sonar.clear();
 
   player.x = map.playerStart.x;
@@ -279,6 +290,7 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
     progress: 0,
     playerPath: [{ x: player.x, y: player.y }],
     hunterPath: [{ x: hunter.x, y: hunter.y }],
+    hunterBeliefs: hunter.bel ? [] : null,
     events: [],
     sampleTimer: 0,
   };
@@ -295,7 +307,7 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
       const g0 = map.switches[0] || map.exit;
       if (bot.notifyGoal) bot.notifyGoal(player.x, player.y, g0.x, g0.y, 1.0);
     }
-    logEvent(`СТАРТ С${sectorIdx + 1} (${map.seed}) | игрок ${cellStr(player.x, player.y)} | охотник ${cellStr(hunter.x, hunter.y)} | рубильников: ${map.switches.length} | коконов: ${map.cocoons.length}`);
+    logEvent(`СТАРТ С${sectorIdx + 1} (${map.seed}) | охотник: ${hunterMode === 'bayes' ? 'ИИ Bayes' : 'Скрипт FSM'} | игрок ${cellStr(player.x, player.y)} | охотник ${cellStr(hunter.x, hunter.y)} | рубильников: ${map.switches.length} | коконов: ${map.cocoons.length}`);
     sonar.emit(map, player.x, player.y, {
       rays: 110, maxDist: 185, speed: 360, r: 92, g: 225, b: 230, strength: 0.85,
     });
@@ -414,6 +426,17 @@ function update(dt, now) {
     replay.sampleTimer = 0.12;
     replay.playerPath.push({ x: player.x, y: player.y });
     replay.hunterPath.push({ x: hunter.x, y: hunter.y });
+    if (replay.hunterBeliefs && hunter.bel) {
+      let maxB = 1e-6;
+      for (let i = 0; i < hunter.bel.length; i++) if (hunter.bel[i] > maxB) maxB = hunter.bel[i];
+      const q = new Uint8Array(hunter.bel.length);
+      const inv = 255 / maxB;
+      for (let i = 0; i < hunter.bel.length; i++) {
+        const v = (hunter.bel[i] * inv) | 0;
+        if (v > 6) q[i] = v > 255 ? 255 : v;
+      }
+      replay.hunterBeliefs.push({ b: q, c: hunter.cutoffCell });
+    }
   }
 
   let ix = 0, iy = 0;
@@ -829,6 +852,9 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'KeyF') {
     audio.unlock();
     throwBolt();
+  } else if (e.code === 'KeyH') {
+    showHunterBrain = !showHunterBrain;
+    updateHud();
   } else if (e.code === 'KeyR') {
     audio.unlock();
     loadSector(sectorIdx, true, randomSeed());
@@ -863,6 +889,14 @@ ovRevealBtn.addEventListener('click', () => {
 ovRetryBtn.addEventListener('click', () => {
   audio.unlock();
   loadSector(sectorIdx, true);
+});
+
+hunterBtn.addEventListener('click', () => {
+  hunterMode = hunterMode === 'bayes' ? 'fsm' : 'bayes';
+  localStorage.setItem('blind-sonar-hunter-mode', hunterMode);
+  audio.unlock();
+  loadSector(sectorIdx, mode === 'playing');
+  updateHud();
 });
 
 botBtn.addEventListener('click', () => {
@@ -924,6 +958,7 @@ function loop(nowMs) {
     map, player, hunter, sonar, bolts: flyingBolts, droppedBolts,
     now: nowSec, shake, jamTimer, replay, mode, mouseWorld, boltsLeft,
     slamBot: botEnabled && bot && bot.fog ? bot : null,
+    showHunterBrain,
   });
   requestAnimationFrame(loop);
 }
