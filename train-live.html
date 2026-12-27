@@ -1,0 +1,672 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Слепой сонар — Честная нейроэволюция (0 костылей)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100vw; height: 100vh; overflow: hidden;
+      background: #040508; color: #e2e8f0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      user-select: none;
+    }
+    .layout {
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      width: 100vw; height: 100vh;
+    }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 16px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(8, 11, 18, 0.96);
+      font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      background: rgba(15, 23, 42, 0.8);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+      text-decoration: none;
+      transition: all 0.12s;
+    }
+    .btn:hover { border-color: rgba(92, 225, 230, 0.65); }
+    .btn.active {
+      background: rgba(92, 225, 230, 0.18);
+      border-color: rgba(92, 225, 230, 0.85);
+      color: #e0f2fe;
+    }
+    .btn.save {
+      background: rgba(52, 211, 153, 0.18);
+      border-color: rgba(52, 211, 153, 0.65);
+      color: #d1fae5;
+    }
+    .stage {
+      position: relative;
+      width: 100%; height: 100%;
+      overflow: hidden;
+      background: #040508;
+    }
+    canvas#sim { display: block; width: 100%; height: 100%; }
+    .bottombar {
+      display: grid;
+      grid-template-columns: 1fr 300px;
+      gap: 14px;
+      align-items: center;
+      padding: 8px 16px;
+      border-top: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(8, 11, 18, 0.96);
+      font-size: 12px;
+    }
+    @media (max-width: 720px) { .bottombar { grid-template-columns: 1fr; } }
+    .stats {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #94a3b8;
+    }
+    .stats strong { color: #e2e8f0; }
+    .chart-box {
+      height: 58px;
+      border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      background: rgba(4, 5, 8, 0.7);
+      overflow: hidden;
+    }
+    canvas#chart { display: block; width: 100%; height: 100%; }
+    .toast {
+      position: fixed; bottom: 82px; left: 50%; transform: translateX(-50%);
+      padding: 6px 14px; border-radius: 6px;
+      background: rgba(16, 185, 129, 0.22);
+      border: 1px solid rgba(52, 211, 153, 0.65);
+      color: #d1fae5; font-size: 12px;
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.2s;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <div class="topbar">
+      <div class="group">
+        <a href="./index.html" class="btn">← В игру</a>
+        <strong style="color:#5ce1e6;">RAW MLP 16→16→4 (БЕЗ BFS)</strong>
+        <span id="sector-lbl" style="color:#94a3b8;">Сектор 1 · SEED: ------</span>
+      </div>
+      <div class="group">
+        <button data-spd="1" class="btn spd-btn">1×</button>
+        <button data-spd="3" class="btn spd-btn active">3×</button>
+        <button data-spd="12" class="btn spd-btn">12×</button>
+        <button id="pause-btn" class="btn">Пауза</button>
+        <button id="rotate-btn" class="btn active">Смена карт: каждые 6 пок.</button>
+        <button id="newmap-btn" class="btn">Новая карта</button>
+        <button id="reset-btn" class="btn">С нуля</button>
+        <button id="save-btn" class="btn save">В игру</button>
+      </div>
+    </div>
+
+    <div class="stage" id="stage">
+      <canvas id="sim"></canvas>
+    </div>
+
+    <div class="bottombar">
+      <div class="stats">
+        <span>Пок.: <strong id="gen-lbl">1</strong></span>
+        <span>Живых: <strong id="alive-lbl">40/40</strong></span>
+        <span>Побед: <strong id="wins-lbl" style="color:#34d399;">0 (0%)</strong></span>
+        <span>Средн. фит: <strong id="avg-lbl" style="color:#5ce1e6;">—</strong></span>
+        <span>Рекорд: <strong id="best-lbl" style="color:#fbbf24;">—</strong></span>
+        <span id="leader-lbl" style="color:#fbbf24;">Лидер: —</span>
+      </div>
+      <div class="chart-box">
+        <canvas id="chart"></canvas>
+      </div>
+    </div>
+  </div>
+  <div id="toast" class="toast">Сырая нейросеть сохранена! В игре жми «Бот: вкл».</div>
+
+  <script type="module">
+    import {
+      createSector,
+      randomSeed,
+      surfaceUnderCircle,
+      isWall,
+      moveCircle,
+      castRay,
+      computeBfsField,
+      COLS,
+      ROWS,
+      TILE,
+      WORLD_W,
+      WORLD_H,
+    } from './src/map.js';
+    import { HunterAI } from './src/ai.js';
+    import {
+      RawBotController,
+      createRawGenome,
+      packRawChampion,
+      RAW_GENOME_SIZE,
+    } from './src/raw-bot.js';
+
+    const simCanvas = document.getElementById('sim');
+    const ctx = simCanvas.getContext('2d');
+    const stageEl = document.getElementById('stage');
+    const chartCanvas = document.getElementById('chart');
+    const cctx = chartCanvas.getContext('2d');
+
+    const sectorLbl = document.getElementById('sector-lbl');
+    const genLbl = document.getElementById('gen-lbl');
+    const aliveLbl = document.getElementById('alive-lbl');
+    const winsLbl = document.getElementById('wins-lbl');
+    const avgLbl = document.getElementById('avg-lbl');
+    const bestLbl = document.getElementById('best-lbl');
+    const leaderLbl = document.getElementById('leader-lbl');
+    const pauseBtn = document.getElementById('pause-btn');
+    const rotateBtn = document.getElementById('rotate-btn');
+    const newmapBtn = document.getElementById('newmap-btn');
+    const resetBtn = document.getElementById('reset-btn');
+    const saveBtn = document.getElementById('save-btn');
+    const toast = document.getElementById('toast');
+    const spdBtns = Array.from(document.querySelectorAll('.spd-btn'));
+
+    const POP = 40;
+    const MAX_GEN_TIME = 30; // Fast snappy generations so you WATCH evolution happen live!
+    const SIM_DT = 0.05;
+    const RAY_DIRS = Array.from({ length: 8 }, (_, i) => {
+      const a = (i / 8) * Math.PI * 2;
+      return [Math.cos(a), Math.sin(a)];
+    });
+
+    const noopAudio = {
+      hunterStep(){}, hunterPing(){}, hunterWindup(){}, hunterAnnoyed(){},
+      hunterListenClick(){}, playerStep(){}, pingClap(){}, boltClang(){},
+    };
+    const noopSonar = { emit(){} };
+
+    let rotateMaps = true;
+    let seed = randomSeed();
+    let sectorIdx = 0;
+    let baseMap = createSector(sectorIdx, seed);
+    let goalField = computeBfsField(baseMap, (baseMap.switches[0] || baseMap.exit).x, (baseMap.switches[0] || baseMap.exit).y);
+
+    let gen = 1;
+    let speedMul = 3;
+    let paused = false;
+    let simTime = 0;
+    let chartHistory = [];
+    let bestEverFit = -1e9;
+    let bestEverGenome = null;
+    let agents = [];
+    let rings = [];
+
+    function cloneMapState(src) {
+      return {
+        ...src,
+        switches: src.switches.map((s) => ({ ...s, active: false, progress: 0 })),
+        exit: { ...src.exit, openProgress: 0, open: false, opening: false },
+        cocoons: src.cocoons.map((c) => ({ ...c, state: 'idle', timer: 0 })),
+        patrolNodes: src.patrolNodes.map((n) => ({ ...n })),
+      };
+    }
+
+    function mutate(parent, rate = 0.14, sigma = 0.42) {
+      const child = parent.slice();
+      for (let i = 0; i < RAW_GENOME_SIZE; i++) {
+        if (Math.random() < rate) child[i] = Math.max(-3.0, Math.min(3.0, child[i] + (Math.random() * 2 - 1) * sigma));
+      }
+      return child;
+    }
+
+    function crossover(a, b) {
+      const child = new Array(RAW_GENOME_SIZE);
+      for (let i = 0; i < RAW_GENOME_SIZE; i++) child[i] = Math.random() < 0.5 ? a[i] : b[i];
+      return child;
+    }
+
+    function makeAgent(genome, idx) {
+      const m = cloneMapState(baseMap);
+      return {
+        id: idx,
+        genome,
+        controller: new RawBotController(genome), // 100% pure zero-BFS MLP!
+        map: m,
+        hunter: new HunterAI(m),
+        x: m.playerStart.x,
+        y: m.playerStart.y,
+        r: 9.5,
+        stepDist: 0,
+        bolts: m.startBolts,
+        flyingBolts: [],
+        jamTimer: 0,
+        alive: true,
+        won: false,
+        caught: false,
+        elapsed: 0,
+        visited: new Set(),
+        bestGoalD: 999,
+        swDone: 0,
+        wallHits: 0,
+        glassHits: 0,
+        cocoonJams: 0,
+        fitness: 0,
+        trail: [{ x: m.playerStart.x, y: m.playerStart.y }],
+        trailT: 0,
+      };
+    }
+
+    function rebuildMap(newSeed) {
+      seed = newSeed || randomSeed();
+      sectorIdx = (Math.floor((gen - 1) / 6)) % 2; // S1 <-> S2 so raw MLP learns fast & clearly!
+      baseMap = createSector(sectorIdx, seed);
+      const g = baseMap.switches[0] || baseMap.exit;
+      goalField = computeBfsField(baseMap, g.x, g.y);
+    }
+
+    function spawnGeneration(genomes) {
+      if (rotateMaps && gen > 1 && (gen - 1) % 6 === 0) {
+        rebuildMap();
+      }
+      agents = genomes.map((g, i) => makeAgent(g, i));
+      simTime = 0;
+      rings = [];
+      sectorLbl.textContent = `${baseMap.name} · SEED: ${seed}`;
+      genLbl.textContent = String(gen);
+    }
+
+    function computeFit(ag) {
+      return (
+        (ag.won ? 1200 + (MAX_GEN_TIME - ag.elapsed) * 10 : 0) +
+        ag.swDone * 450 +
+        ag.visited.size * 18 +
+        (ag.bestGoalD < 100 ? Math.max(0, 32 - ag.bestGoalD) * 22 : 0) -
+        ag.wallHits * 0.16 -
+        ag.glassHits * 10 -
+        ag.cocoonJams * 35 -
+        (ag.caught ? 80 : 0)
+      );
+    }
+
+    function stepAgent(ag, dt, isLeader) {
+      if (!ag.alive || ag.won) return;
+      ag.elapsed += dt;
+      if (ag.jamTimer > 0) ag.jamTimer = Math.max(0, ag.jamTimer - dt);
+
+      const m = ag.map;
+      const h = ag.hunter;
+      const act = ag.controller.decide(dt, m, ag, h, ag.bolts, ag.jamTimer);
+
+      const nearSw = m.switches.find((s) => !s.active && Math.hypot(ag.x - s.x, ag.y - s.y) < 34);
+      if (nearSw && act.use) {
+        nearSw.progress = Math.min(1, nearSw.progress + dt / 1.8);
+        if (Math.random() < dt * 4) h.hear(nearSw.x, nearSw.y, 13, false);
+        if (nearSw.progress >= 1) {
+          nearSw.active = true;
+          ag.swDone++;
+          h.hear(nearSw.x, nearSw.y, 20, false);
+          if (isLeader) rings.push({ x: nearSw.x, y: nearSw.y, r: 6, maxR: 160, life: 1, col: '#ffb703' });
+          if (m.switches.every((s) => s.active)) {
+            m.exit.opening = true;
+            h.frenzy = true;
+            h.hear(m.exit.x, m.exit.y, 26, false);
+          }
+        }
+      }
+
+      if (m.exit.opening && !m.exit.open) {
+        m.exit.openProgress = Math.min(1, m.exit.openProgress + dt / 3.4);
+        if (m.exit.openProgress >= 1) {
+          m.exit.opening = false; m.exit.open = true; h.frenzy = false;
+        }
+      }
+
+      if (act.ping) {
+        h.hear(ag.x, ag.y, 17, false);
+        if (isLeader) rings.push({ x: ag.x, y: ag.y, r: 6, maxR: 190, life: 0.9, col: '#5ce1e6' });
+      }
+
+      if (act.bolt && ag.bolts > 0 && act.boltAim) {
+        ag.bolts--;
+        const dx = act.boltAim.x - ag.x, dy = act.boltAim.y - ag.y, l = Math.hypot(dx, dy) || 1;
+        ag.flyingBolts.push({ x: ag.x, y: ag.y, tx: ag.x, ty: ag.y, vx: dx/l*440, vy: dy/l*440, life: 1.4 });
+      }
+
+      const ox = ag.x, oy = ag.y;
+      if (act.ix !== 0 || act.iy !== 0) {
+        const l = Math.hypot(act.ix, act.iy);
+        const sp = act.running ? 176 : 86;
+        moveCircle(m, ag, (act.ix / l) * sp * dt, (act.iy / l) * sp * dt, ag.r);
+        const moved = Math.hypot(ag.x - ox, ag.y - oy);
+        if (moved < sp * dt * 0.25) ag.wallHits++;
+
+        ag.stepDist += moved;
+        if (ag.stepDist >= (act.running ? 36 : 44)) {
+          ag.stepDist = 0;
+          const sf = surfaceUnderCircle(m, ag.x, ag.y, ag.r);
+          if (sf === 2) {
+            ag.glassHits++;
+            h.hear(ag.x, ag.y, act.running ? 16 : 12, false);
+          } else if (act.running && sf !== 3) {
+            h.hear(ag.x, ag.y, 13, false);
+          } else if (sf !== 3) {
+            h.hear(ag.x, ag.y, 2.0, false);
+          }
+        }
+      }
+
+      const c = Math.max(0, Math.min(COLS - 1, Math.floor(ag.x / TILE)));
+      const r = Math.max(0, Math.min(ROWS - 1, Math.floor(ag.y / TILE)));
+      ag.visited.add(`${c},${r}`);
+      if (ag.swDone === 0) {
+        const gd = goalField.dist[r * COLS + c];
+        if (gd >= 0 && gd < ag.bestGoalD) ag.bestGoalD = gd;
+      }
+
+      for (const cc of m.cocoons) {
+        if (cc.state === 'idle' && (Math.hypot(ag.x - cc.x, ag.y - cc.y) < 1.4 * TILE || (act.running && Math.hypot(ag.x - cc.x, ag.y - cc.y) < 2.2 * TILE))) {
+          cc.state = 'charging'; cc.timer = 0.65;
+        } else if (cc.state === 'charging') {
+          cc.timer -= dt;
+          if (cc.timer <= 0) {
+            cc.state = 'spent';
+            if (Math.hypot(ag.x - cc.x, ag.y - cc.y) <= 5 * TILE) { ag.jamTimer = 2.5; ag.cocoonJams++; }
+            h.hearCocoonBlast(cc.x, cc.y);
+          }
+        }
+      }
+
+      for (let i = ag.flyingBolts.length - 1; i >= 0; i--) {
+        const b = ag.flyingBolts[i];
+        const nx = b.x + b.vx * dt, ny = b.y + b.vy * dt;
+        b.life -= dt;
+        if (isWall(m, Math.floor(nx / TILE), Math.floor(ny / TILE)) || b.life <= 0) {
+          if (isLeader) rings.push({ x: b.x, y: b.y, r: 5, maxR: 130, life: 0.85, col: '#ffb703' });
+          h.hearBolt(b.x, b.y, b.tx, b.ty, ag, noopAudio, noopSonar);
+          ag.flyingBolts.splice(i, 1);
+        } else { b.x = nx; b.y = ny; }
+      }
+
+      if (m.exit.open && Math.hypot(ag.x - m.exit.x, ag.y - m.exit.y) < 22) {
+        ag.won = true;
+        ag.fitness = computeFit(ag);
+        return;
+      }
+
+      h.update(dt, ag, noopAudio, noopSonar, ag.elapsed, () => {
+        ag.alive = false;
+        ag.caught = true;
+      });
+
+      ag.trailT -= dt;
+      if (ag.trailT <= 0) {
+        ag.trailT = 0.14;
+        ag.trail.push({ x: ag.x, y: ag.y });
+        if (ag.trail.length > 34) ag.trail.shift();
+      }
+      ag.fitness = computeFit(ag);
+    }
+
+    function nextGeneration() {
+      agents.forEach((a) => { a.fitness = computeFit(a); });
+      agents.sort((a, b) => b.fitness - a.fitness);
+
+      const best = agents[0];
+      const avg = agents.reduce((s, a) => s + a.fitness, 0) / agents.length;
+      if (best.fitness > bestEverFit) {
+        bestEverFit = best.fitness;
+        bestEverGenome = best.genome.slice();
+      }
+      chartHistory.push({ best: best.fitness, avg });
+      if (chartHistory.length > 50) chartHistory.shift();
+      drawChart();
+
+      const elites = agents.slice(0, 8).map((a) => a.genome);
+      const nextGen = elites.slice(0, 3).map((g) => g.slice());
+      while (nextGen.length < POP) {
+        const p1 = elites[Math.floor(Math.random() * elites.length)];
+        const p2 = elites[Math.floor(Math.random() * elites.length)];
+        nextGen.push(mutate(crossover(p1, p2), 0.14, 0.42));
+      }
+
+      gen++;
+      spawnGeneration(nextGen);
+    }
+
+    function drawChart() {
+      const rect = chartCanvas.parentElement.getBoundingClientRect();
+      const W = Math.max(120, Math.round(rect.width));
+      const H = Math.max(40, Math.round(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      chartCanvas.width = Math.round(W * dpr);
+      chartCanvas.height = Math.round(H * dpr);
+      cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cctx.clearRect(0, 0, W, H);
+      if (chartHistory.length < 2) return;
+
+      const vals = chartHistory.flatMap((h) => [h.best, h.avg]);
+      const minV = Math.min(-200, ...vals);
+      const maxV = Math.max(300, ...vals);
+      const span = Math.max(1, maxV - minV);
+      const toXY = (i, v) => [
+        6 + (i / Math.max(1, chartHistory.length - 1)) * (W - 12),
+        H - 6 - ((v - minV) / span) * (H - 12),
+      ];
+
+      cctx.strokeStyle = 'rgba(92, 225, 230, 0.8)';
+      cctx.lineWidth = 1.8;
+      cctx.beginPath();
+      chartHistory.forEach((h, i) => {
+        const [x, y] = toXY(i, h.avg);
+        i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y);
+      });
+      cctx.stroke();
+
+      cctx.strokeStyle = '#fbbf24';
+      cctx.lineWidth = 2.2;
+      cctx.beginPath();
+      chartHistory.forEach((h, i) => {
+        const [x, y] = toXY(i, h.best);
+        i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y);
+      });
+      cctx.stroke();
+    }
+
+    let cw = 1040, ch = 560, scale = 1, offX = 0, offY = 0;
+    function resize() {
+      const rect = stageEl.getBoundingClientRect();
+      cw = Math.max(280, Math.round(rect.width));
+      ch = Math.max(220, Math.round(rect.height));
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      simCanvas.width = Math.round(cw * dpr);
+      simCanvas.height = Math.round(ch * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      scale = Math.min(cw / WORLD_W, ch / WORLD_H);
+      offX = (cw - WORLD_W * scale) * 0.5;
+      offY = (ch - WORLD_H * scale) * 0.5;
+      drawChart();
+    }
+
+    function draw() {
+      ctx.fillStyle = '#040508';
+      ctx.fillRect(0, 0, cw, ch);
+      ctx.save();
+      ctx.translate(offX, offY);
+      ctx.scale(scale, scale);
+
+      for (let r = 0; r < ROWS; r++) {
+        for (let c = 0; c < COLS; c++) {
+          const t = baseMap.grid[r][c];
+          if (t === 1) {
+            ctx.fillStyle = 'rgba(30, 41, 59, 0.72)';
+            ctx.fillRect(c * TILE + 1, r * TILE + 1, TILE - 2, TILE - 2);
+          } else if (t === 2) {
+            ctx.fillStyle = 'rgba(216, 180, 254, 0.14)';
+            ctx.fillRect(c * TILE + 2, r * TILE + 2, TILE - 4, TILE - 4);
+          } else if (t === 3) {
+            ctx.fillStyle = 'rgba(52, 211, 153, 0.14)';
+            ctx.fillRect(c * TILE + 2, r * TILE + 2, TILE - 4, TILE - 4);
+          }
+        }
+      }
+
+      baseMap.switches.forEach((sw) => {
+        ctx.fillStyle = 'rgba(255, 183, 3, 0.8)';
+        ctx.beginPath(); ctx.arc(sw.x, sw.y, 8, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.strokeStyle = '#34d399';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(baseMap.exit.x - 13, baseMap.exit.y - 13, 26, 26);
+
+      baseMap.cocoons.forEach((cc) => {
+        ctx.strokeStyle = 'rgba(250, 204, 21, 0.6)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(cc.x, cc.y, 9, 0, Math.PI * 2); ctx.stroke();
+      });
+
+      const leader = agents.reduce((b, a) => (a.fitness > b.fitness ? a : b), agents[0]);
+
+      // Sound rings for leader
+      for (let i = rings.length - 1; i >= 0; i--) {
+        const rg = rings[i];
+        rg.r += (rg.maxR - rg.r) * 0.16;
+        rg.life -= 0.03;
+        if (rg.life <= 0) { rings.splice(i, 1); continue; }
+        ctx.strokeStyle = rg.col;
+        ctx.globalAlpha = rg.life * 0.45;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // All 39 ghost agents
+      for (let i = 0; i < agents.length; i++) {
+        const a = agents[i];
+        if (a === leader) continue;
+        if (a.trail.length > 1) {
+          ctx.strokeStyle = a.won ? 'rgba(52,211,153,0.4)' : (a.alive ? 'rgba(92,225,230,0.22)' : 'rgba(255,42,75,0.12)');
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(a.trail[0].x, a.trail[0].y);
+          for (let k = 1; k < a.trail.length; k++) ctx.lineTo(a.trail[k].x, a.trail[k].y);
+          ctx.stroke();
+        }
+        ctx.fillStyle = a.won ? '#34d399' : (a.alive ? 'rgba(92,225,230,0.6)' : 'rgba(239,68,68,0.25)');
+        ctx.beginPath(); ctx.arc(a.x, a.y, a.alive ? 5 : 3.5, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Draw GOLDEN LEADER + its REAL 8 neural laser whiskers!
+      if (leader) {
+        if (leader.alive && !leader.won) {
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.36)';
+          ctx.lineWidth = 1.2;
+          for (let i = 0; i < 8; i++) {
+            const hit = castRay(baseMap, leader.x, leader.y, RAY_DIRS[i][0], RAY_DIRS[i][1], 180);
+            ctx.beginPath();
+            ctx.moveTo(leader.x, leader.y);
+            ctx.lineTo(hit.x, hit.y);
+            ctx.stroke();
+            ctx.fillStyle = 'rgba(251, 191, 36, 0.75)';
+            ctx.beginPath(); ctx.arc(hit.x, hit.y, 2.2, 0, Math.PI * 2); ctx.fill();
+          }
+        }
+
+        if (leader.trail.length > 1) {
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.moveTo(leader.trail[0].x, leader.trail[0].y);
+          for (let k = 1; k < leader.trail.length; k++) ctx.lineTo(leader.trail[k].x, leader.trail[k].y);
+          ctx.stroke();
+        }
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath(); ctx.arc(leader.x, leader.y, 8, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(leader.x, leader.y, 11, 0, Math.PI * 2); ctx.stroke();
+
+        const h = leader.hunter;
+        ctx.fillStyle = '#ff2a4b';
+        ctx.beginPath(); ctx.arc(h.x, h.y, h.r, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = 'rgba(255,42,75,0.45)';
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(h.x, h.y, h.r + 5, 0, Math.PI * 2); ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function updateTelemetry() {
+      const alive = agents.filter((a) => a.alive && !a.won).length;
+      const wins = agents.filter((a) => a.won).length;
+      const avg = agents.reduce((s, a) => s + a.fitness, 0) / agents.length;
+      const leader = agents.reduce((b, a) => (a.fitness > b.fitness ? a : b), agents[0]);
+      aliveLbl.textContent = `${alive}/${POP}`;
+      winsLbl.textContent = `${wins} (${Math.round((wins / POP) * 100)}%)`;
+      avgLbl.textContent = String(Math.round(avg));
+      bestLbl.textContent = bestEverFit > -1e8 ? String(Math.round(bestEverFit)) : String(Math.round(leader.fitness));
+      leaderLbl.textContent = `Лидер: ${leader.controller.thought} · кл:${leader.visited.size}`;
+    }
+
+    spdBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        speedMul = Number(btn.dataset.spd);
+        spdBtns.forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    pauseBtn.addEventListener('click', () => {
+      paused = !paused;
+      pauseBtn.textContent = paused ? 'Старт' : 'Пауза';
+    });
+    rotateBtn.addEventListener('click', () => {
+      rotateMaps = !rotateMaps;
+      rotateBtn.classList.toggle('active', rotateMaps);
+      rotateBtn.textContent = rotateMaps ? 'Смена карт: каждые 6 пок.' : 'Карта зафиксирована';
+    });
+    newmapBtn.addEventListener('click', () => {
+      rebuildMap();
+      spawnGeneration(agents.map((a) => a.genome));
+    });
+    resetBtn.addEventListener('click', () => {
+      gen = 1; bestEverFit = -1e9; bestEverGenome = null; chartHistory = [];
+      drawChart();
+      rebuildMap();
+      spawnGeneration(Array.from({ length: POP }, () => createRawGenome()));
+    });
+    saveBtn.addEventListener('click', () => {
+      const g = bestEverGenome || agents.reduce((b, a) => (a.fitness > b.fitness ? a : b), agents[0]).genome;
+      localStorage.setItem('blind-sonar-raw-champion', JSON.stringify(packRawChampion(g, { gen, fit: Math.round(bestEverFit) })));
+      toast.classList.add('show');
+      setTimeout(() => toast.classList.remove('show'), 2600);
+    });
+
+    window.addEventListener('resize', resize);
+    resize();
+    spawnGeneration(Array.from({ length: POP }, () => createRawGenome()));
+
+    function loop() {
+      if (!paused) {
+        const leader = agents.reduce((b, a) => (a.fitness > b.fitness ? a : b), agents[0]);
+        for (let s = 0; s < speedMul; s++) {
+          simTime += SIM_DT;
+          for (let i = 0; i < agents.length; i++) stepAgent(agents[i], SIM_DT, agents[i] === leader);
+          if (!agents.some((a) => a.alive && !a.won) || simTime >= MAX_GEN_TIME) {
+            nextGeneration();
+            break;
+          }
+        }
+        updateTelemetry();
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>

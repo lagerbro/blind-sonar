@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Слепой сонар v4.3</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #040508;
+      color: #e2e8f0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      user-select: none;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+    .hud-top {
+      position: fixed;
+      top: 14px; left: 18px; right: 18px;
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; pointer-events: none; font-size: 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      color: #94a3b8;
+    }
+    .hud-group { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+    .hud-btn {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .hud-btn:hover { border-color: rgba(92, 225, 230, 0.6); }
+    .hud-bot {
+      position: fixed;
+      bottom: 12px; left: 18px; right: 18px;
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12px; color: #64748b; pointer-events: none;
+      gap: 12px;
+    }
+    .key-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .key-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 8px; border-radius: 6px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(15, 23, 42, 0.6);
+      color: #94a3b8; font-size: 11px;
+      transition: all 0.12s ease;
+    }
+    .key-pill kbd {
+      color: #e2e8f0; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .key-pill.active {
+      border-color: rgba(92, 225, 230, 0.85);
+      background: rgba(92, 225, 230, 0.18);
+      color: #e0f2fe;
+    }
+    #overlay {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 10px; text-align: center; padding: 24px;
+      background: rgba(4, 5, 8, 0.78);
+    }
+    #overlay.hidden { display: none; }
+    #ov-tag {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; letter-spacing: 0.18em; color: #5ce1e6;
+    }
+    #ov-title { font-size: 40px; font-weight: 800; letter-spacing: 0.06em; }
+    #ov-sub { font-size: 14px; color: #cbd5e1; max-width: 520px; line-height: 1.5; }
+    #ov-stats {
+      display: none;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 14px;
+      margin-top: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .ov-actions { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; justify-content: center; }
+    #ov-btn, #ov-retry-btn, #ov-reveal-btn, #ov-copy-btn {
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 13px; font-weight: 600;
+      cursor: pointer;
+    }
+    #ov-btn {
+      border: 1px solid rgba(92, 225, 230, 0.65);
+      background: rgba(92, 225, 230, 0.18);
+      color: #e0f2fe;
+    }
+    #ov-btn:hover { background: rgba(92, 225, 230, 0.3); }
+    #ov-retry-btn, #ov-reveal-btn, #ov-copy-btn {
+      display: none;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(15, 23, 42, 0.72);
+      color: #cbd5e1;
+    }
+    #ov-retry-btn:hover, #ov-reveal-btn:hover, #ov-copy-btn:hover { border-color: rgba(248, 250, 252, 0.5); }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div class="hud-top">
+    <div class="hud-group">
+      <span id="sector-lbl" style="color:#e2e8f0;font-weight:600;">СЕКТОР 1</span>
+      <span id="obj-lbl">Рубильники: 0/1</span>
+      <span>Болты <span style="opacity:0.7">[ПКМ/F]</span>: <strong id="bolts-lbl" style="color:#fbbf24;">3</strong></span>
+      <span>Время: <strong id="time-lbl" style="color:#e2e8f0;">0.0с</strong></span>
+      <span id="seed-lbl" style="opacity:0.7;">SEED: ------</span>
+      <span id="best-lbl" style="opacity:0.7;">Рекорд: —</span>
+    </div>
+    <div class="hud-group">
+      <a href="./train-live.html" class="hud-btn" style="text-decoration:none;border-color:rgba(251,191,36,0.45);color:#fde68a;">Эволюция ИИ</a>
+      <button id="bot-btn" class="hud-btn" type="button">Бот: выкл</button>
+      <button id="snd-btn" class="hud-btn" type="button">Звук: вкл</button>
+      <button id="reset-btn" class="hud-btn" type="button">Новый сид (R)</button>
+    </div>
+  </div>
+
+  <div class="hud-bot">
+    <div class="key-row">
+      <span id="key-move" class="key-pill"><kbd>WASD</kbd>+<kbd>Shift</kbd> идти/бежать</span>
+      <span id="key-ping" class="key-pill"><kbd>ЛКМ / Пробел</kbd> пинг</span>
+      <span id="key-bolt" class="key-pill"><kbd>ПКМ / F</kbd> болт</span>
+      <span id="key-use" class="key-pill"><kbd>E</kbd> рубильник</span>
+    </div>
+    <span id="status-lbl" style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace;"></span>
+  </div>
+
+  <div id="overlay">
+    <div id="ov-tag">СТЕЛС НА ЭХОЛОКАЦИИ · V4.2</div>
+    <div id="ov-title">СЛЕПОЙ СОНАР</div>
+    <div id="ov-sub">Пингуй (Пробел / ЛКМ), чтобы найти рубильник. В темноте маяков нет.</div>
+    <div id="ov-stats"></div>
+    <div class="ov-actions">
+      <button id="ov-btn" type="button">Начать (Пробел)</button>
+      <button id="ov-copy-btn" type="button">Скопировать отчёт</button>
+      <button id="ov-reveal-btn" type="button">Раскрыть всю карту</button>
+      <button id="ov-retry-btn" type="button">Повторить этот сектор</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
