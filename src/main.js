@@ -31,7 +31,9 @@ const boltsLbl = document.getElementById('bolts-lbl');
 const timeLbl = document.getElementById('time-lbl');
 const statusLbl = document.getElementById('status-lbl');
 const botBtn = document.getElementById('bot-btn');
+const roleBtn = document.getElementById('role-btn');
 const hunterBtn = document.getElementById('hunter-btn');
+const boltsWrap = document.getElementById('bolts-wrap');
 const sndBtn = document.getElementById('snd-btn');
 const resetBtn = document.getElementById('reset-btn');
 
@@ -122,11 +124,24 @@ fetch('./src/bot-weights.json')
 let runSeed = randomSeed();
 let bestDepth = Number(localStorage.getItem(BEST_DEPTH_KEY) || '0');
 let sectorIdx = 0;
+let role = localStorage.getItem('blind-sonar-role') || 'runner'; // 'runner' | 'hunter'
 let hunterMode = localStorage.getItem('blind-sonar-hunter-mode') || 'bayes';
 let showHunterBrain = false;
 let map = createSector(0, runSeed);
 let hunter = hunterMode === 'bayes' ? new HunterBayesAI(map) : new HunterAI(map);
+let passiveBrain = null;
 let mode = 'idle';
+
+let hunterPingCd = 0;
+let hunterLungeCd = 0;
+let hunterSoundsHeard = 0;
+let hunterLunges = 0;
+let hunterListenPulse = 0;
+let hunterPrevDx = 0;
+let hunterPrevDy = 0;
+let hunterStraightTime = 0;
+let hunterTurnSlip = 0;
+let hunterArc = { x: 0, y: 0, r: 255, g: 42, b: 75, timer: 0 };
 
 const player = { x: map.playerStart.x, y: map.playerStart.y, r: 9.5, stepDist: 0 };
 let boltsLeft = 3;
@@ -197,7 +212,7 @@ function updateHud() {
   sectorLbl.textContent = map.name;
   seedLbl.textContent = `SEED: ${map.seed}`;
   bestLbl.textContent = bestDepth > 0 ? `Рекорд: ${bestDepth}` : 'Рекорд: —';
-  boltsLbl.textContent = String(boltsLeft);
+  if (role !== 'hunter' && boltsLbl) boltsLbl.textContent = String(boltsLeft);
   timeLbl.textContent = `${elapsed.toFixed(1)}с`;
 
   const remaining = map.switches.filter((s) => !s.active).length;
@@ -212,18 +227,44 @@ function updateHud() {
     objLbl.style.color = '#34d399';
   }
 
-  // Highlight active key badges
-  const moving = !!(keys['KeyW'] || keys['KeyA'] || keys['KeyS'] || keys['KeyD'] || keys['ArrowUp'] || keys['ArrowDown'] || keys['ArrowLeft'] || keys['ArrowRight']);
-  keyMove.classList.toggle('active', moving);
-  keyPing.classList.toggle('active', flashPing > 0);
-  keyBolt.classList.toggle('active', flashBolt > 0);
-  keyUse.classList.toggle('active', !!keys['KeyE']);
-  if (keyBrain) keyBrain.classList.toggle('active', showHunterBrain);
+  // Highlight active key badges + role-specific HUD labels
+  const isH = role === 'hunter';
+  if (roleBtn) {
+    roleBtn.textContent = isH ? 'Роль: Охотник' : 'Роль: Беглец';
+    roleBtn.style.borderColor = isH ? 'rgba(255, 42, 75, 0.85)' : 'rgba(92, 225, 230, 0.45)';
+    roleBtn.style.color = isH ? '#fda4af' : '#a5f3fc';
+  }
   if (hunterBtn) {
+    hunterBtn.style.display = isH ? 'none' : 'inline-block';
     hunterBtn.textContent = hunterMode === 'bayes' ? 'Охотник: ИИ' : 'Охотник: Скрипт';
     hunterBtn.style.borderColor = hunterMode === 'bayes' ? 'rgba(255, 42, 75, 0.72)' : 'rgba(148, 163, 184, 0.25)';
     hunterBtn.style.color = hunterMode === 'bayes' ? '#fda4af' : '#e2e8f0';
   }
+  if (botBtn) {
+    botBtn.style.display = isH ? 'none' : 'inline-block';
+  }
+  if (boltsWrap) {
+    boltsWrap.innerHTML = isH
+      ? `Рывок <span style="opacity:0.7">[ПКМ/F]</span>: <strong style="color:${hunterLungeCd <= 0 ? '#ff2a4b' : '#94a3b8'}">${hunterLungeCd <= 0 ? 'ГОТОВ' : hunterLungeCd.toFixed(1) + 'с'}</strong>`
+      : `Болты <span style="opacity:0.7">[ПКМ/F]</span>: <strong id="bolts-lbl" style="color:#fbbf24;">${boltsLeft}</strong>`;
+  }
+  if (isH) {
+    keyMove.innerHTML = '<kbd>WASD</kbd> идти/гнать';
+    keyPing.innerHTML = '<kbd>ЛКМ / Пробел</kbd> контр-пинг';
+    keyBolt.innerHTML = '<kbd>ПКМ / F</kbd> рывок';
+    keyUse.innerHTML = '<kbd>Shift</kbd> прослушка';
+  } else {
+    keyMove.innerHTML = '<kbd>WASD</kbd>+<kbd>Shift</kbd> идти/бежать';
+    keyPing.innerHTML = '<kbd>ЛКМ / Пробел</kbd> пинг';
+    keyBolt.innerHTML = '<kbd>ПКМ / F</kbd> болт';
+    keyUse.innerHTML = '<kbd>E</kbd> рубильник';
+  }
+  const moving = !!(keys['KeyW'] || keys['KeyA'] || keys['KeyS'] || keys['KeyD'] || keys['ArrowUp'] || keys['ArrowDown'] || keys['ArrowLeft'] || keys['ArrowRight']);
+  keyMove.classList.toggle('active', moving);
+  keyPing.classList.toggle('active', flashPing > 0);
+  keyBolt.classList.toggle('active', flashBolt > 0);
+  keyUse.classList.toggle('active', isH ? !!(keys['ShiftLeft'] || keys['ShiftRight']) : !!keys['KeyE']);
+  if (keyBrain) keyBrain.classList.toggle('active', showHunterBrain);
 }
 
 // Rank S no longer punishes pings! Rewards speed, zero alarms, zero cocoon blasts.
@@ -260,7 +301,25 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
   if (seedOverride) runSeed = seedOverride;
   sectorIdx = idx;
   map = createSector(sectorIdx, runSeed);
-  hunter = hunterMode === 'bayes' ? new HunterBayesAI(map) : new HunterAI(map);
+  hunter = (role === 'hunter' || hunterMode === 'bayes') ? new HunterBayesAI(map) : new HunterAI(map);
+  passiveBrain = role === 'hunter' ? new HunterBayesAI(map) : null;
+  if (role === 'hunter') {
+    hunter.state = 'patrol';
+    hunter.frenzy = false;
+    hunter.alarms = 0;
+    hunter.boltsFooled = 0;
+    hunter.stepTimer = 0.25;
+  }
+  hunterPingCd = 0;
+  hunterLungeCd = 0;
+  hunterSoundsHeard = 0;
+  hunterLunges = 0;
+  hunterListenPulse = 0;
+  hunterPrevDx = 0;
+  hunterPrevDy = 0;
+  hunterStraightTime = 0;
+  hunterTurnSlip = 0;
+  hunterArc = { x: 0, y: 0, r: 255, g: 42, b: 75, timer: 0 };
   sonar.clear();
 
   player.x = map.playerStart.x;
@@ -290,7 +349,7 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
     progress: 0,
     playerPath: [{ x: player.x, y: player.y }],
     hunterPath: [{ x: hunter.x, y: hunter.y }],
-    hunterBeliefs: hunter.bel ? [] : null,
+    hunterBeliefs: (passiveBrain ? passiveBrain.bel : hunter.bel) ? [] : null,
     events: [],
     sampleTimer: 0,
   };
@@ -307,14 +366,24 @@ function loadSector(idx, autoStart = true, seedOverride = null) {
       const g0 = map.switches[0] || map.exit;
       if (bot.notifyGoal) bot.notifyGoal(player.x, player.y, g0.x, g0.y, 1.0);
     }
-    logEvent(`СТАРТ С${sectorIdx + 1} (${map.seed}) | охотник: ${hunterMode === 'bayes' ? 'ИИ Bayes' : 'Скрипт FSM'} | игрок ${cellStr(player.x, player.y)} | охотник ${cellStr(hunter.x, hunter.y)} | рубильников: ${map.switches.length} | коконов: ${map.cocoons.length}`);
-    sonar.emit(map, player.x, player.y, {
-      rays: 110, maxDist: 185, speed: 360, r: 92, g: 225, b: 230, strength: 0.85,
-    });
+    logEvent(`СТАРТ С${sectorIdx + 1} (${map.seed}) | роль: ${role === 'hunter' ? 'ОХОТНИК (человек)' : 'БЕГЛЕЦ'} | охотник: ${hunterMode === 'bayes' ? 'ИИ Bayes' : 'Скрипт FSM'} | игрок ${cellStr(player.x, player.y)} | охотник ${cellStr(hunter.x, hunter.y)} | рубильников: ${map.switches.length} | коконов: ${map.cocoons.length}`);
+    if (role === 'hunter') {
+      sonar.emit(map, hunter.x, hunter.y, {
+        rays: 110, maxDist: 200, speed: 360, r: 255, g: 42, b: 75, strength: 0.85,
+      });
+    } else {
+      sonar.emit(map, player.x, player.y, {
+        rays: 110, maxDist: 185, speed: 360, r: 92, g: 225, b: 230, strength: 0.85,
+      });
+    }
   } else {
     mode = 'idle';
     overlay.style.background = 'rgba(4, 5, 8, 0.78)';
-    showOverlay('СТЕЛС НА ЭХОЛОКАЦИИ · V4', 'СЛЕПОЙ СОНАР', map.subtitle, 'Начать (Пробел)', '#f1f5f9', '', false);
+    if (role === 'hunter') {
+      showOverlay('РЕЖИМ ХИЩНИКА · V4.3', 'ТЫ — ОХОТНИК', 'Лови честного ИИ-беглеца (SLAM 88%) по звуку. Пробел/ЛКМ — контр-пинг, ПКМ/F — рывок, Shift — прослушка.', 'Начать охоту (Пробел)', '#ff2a4b', '', false);
+    } else {
+      showOverlay('СТЕЛС НА ЭХОЛОКАЦИИ · V4.3', 'СЛЕПОЙ СОНАР', map.subtitle, 'Начать (Пробел)', '#f1f5f9', '', false);
+    }
   }
 }
 
@@ -324,8 +393,10 @@ function triggerCocoon(cc, fromBolt = false, cause = '') {
   cc.timer = 0.65;
   cc.fromBolt = fromBolt;
   logEvent(`КОКОН ${cellStr(cc.x, cc.y)} активирован (${cause || (fromBolt ? 'болт' : 'рядом')}) | охотник в ${hunter.lastPortal.bfsTiles} кл.`);
-  const info = getPortalInfo(map, player.x, player.y, cc.x, cc.y);
-  audio.cocoonCharge(player.x, info.portalX);
+  const ear = role === 'hunter' ? hunter : player;
+  const info = getPortalInfo(map, ear.x, ear.y, cc.x, cc.y);
+  audio.cocoonCharge(ear.x, info.portalX);
+  if (role === 'hunter') hunterHearEvent(cc.x, cc.y, 99, [234, 255, 0], 90, 1.1, 'cocoon', 0);
   replay.events.push({ idx: replay.playerPath.length - 1, x: cc.x, y: cc.y, color: '#eaff00' });
 }
 
@@ -340,11 +411,16 @@ function doPing() {
   pingCount++;
   flashPing = 0.25;
   logEvent(`ПИНГ #${pingCount} ${cellStr(player.x, player.y)} | охотник в ${hunter.lastPortal.bfsTiles} кл. (${hunter.state})`);
-  audio.pingClap();
+  if (role === 'hunter') {
+    audio.pingClap(); // faint echo handled by ripple too
+    hunterHearEvent(player.x, player.y, 17, [92, 225, 230], 96, 1.4, 'ping', 10);
+  } else {
+    audio.pingClap();
+  }
   sonar.emit(map, player.x, player.y, {
     rays: 168, maxDist: 420, speed: 440, r: 92, g: 225, b: 230, strength: 1.0,
   });
-  hunter.hear(player.x, player.y, 17, false);
+  if (role !== 'hunter') hunter.hear(player.x, player.y, 17, false);
   if (bot.observePing) bot.observePing(map, player.x, player.y, 420);
 
   // Ping resonance hints for objectives outside ping radius!
@@ -404,6 +480,236 @@ function throwBolt() {
   });
 }
 
+function hunterHearEvent(x, y, hearTiles, rgb, maxR, dur, kind, fuzzPx = 0) {
+  if (role !== 'hunter') return;
+  const listening = hunter.state === 'listen';
+  const effRange = kind === 'quiet'
+    ? (listening ? 6.5 : 2.5)
+    : (listening ? hearTiles * 1.4 : hearTiles);
+  const info = getPortalInfo(map, hunter.x, hunter.y, x, y);
+  const forceGlobal = kind === 'switch' || kind === 'exit' || kind === 'cocoon';
+  if (!forceGlobal && (info.bfsTiles < 0 || info.bfsTiles > effRange)) return;
+
+  hunterSoundsHeard++;
+  const jx = fuzzPx > 0 ? (Math.random() * 2 - 1) * fuzzPx : 0;
+  const jy = fuzzPx > 0 ? (Math.random() * 2 - 1) * fuzzPx : 0;
+  sonar.emitRipple(x + jx, y + jy, rgb[0], rgb[1], rgb[2], maxR, dur, kind === 'quiet' ? 1.5 : 2.4);
+  if (info.bfsTiles > 9 && (hearTiles >= 12 || forceGlobal)) {
+    hunterArc = { x: info.portalX, y: info.portalY, r: rgb[0], g: rgb[1], b: rgb[2], timer: 1.4 };
+  }
+  if (passiveBrain) {
+    if (kind === 'cocoon') passiveBrain.hearCocoonBlast(x, y);
+    else if (kind === 'switch') {
+      passiveBrain._updateBellSound(passiveBrain._cellAt(x, y), 1.5, 0.03);
+      passiveBrain.heardThisTick = true;
+      passiveBrain.silenceAge = 0;
+      passiveBrain._recomputeGoalDist();
+    } else if (kind !== 'exit') {
+      passiveBrain.hear(x, y, effRange, false);
+    }
+  }
+}
+
+function doHunterPing() {
+  if (mode !== 'playing' || hunterPingCd > 0) return;
+  if (hunter.state === 'windup' || hunter.state === 'recover') return;
+  hunterPingCd = 2.1;
+  pingCount++;
+  flashPing = 0.3;
+  audio.hunterPing(hunter.x, { bfsTiles: 1, portalX: hunter.x, los: true });
+  sonar.emit(map, hunter.x, hunter.y, {
+    rays: 96, maxDist: 280, speed: 340,
+    r: 255, g: 42, b: 75, strength: 0.92,
+    isHunterPing: true,
+  });
+  if (bot.notifyHunterSound) {
+    const info = getPortalInfo(map, player.x, player.y, hunter.x, hunter.y);
+    bot.notifyHunterSound(player.x, player.y, info.portalX, info.portalY, info.bfsTiles, 'ping');
+  }
+}
+
+function doHunterLunge() {
+  if (mode !== 'playing' || hunterLungeCd > 0) return;
+  if (hunter.state === 'windup' || hunter.state === 'recover') return;
+  hunterLunges++;
+  flashBolt = 0.3;
+  hunter.state = 'windup';
+  hunter.windupTimer = 0.30;
+  hunter.alarms++;
+  const dx = mouseWorld.x - hunter.x;
+  const dy = mouseWorld.y - hunter.y;
+  const l = Math.hypot(dx, dy) || 1;
+  hunter.lungeDirX = dx / l;
+  hunter.lungeDirY = dy / l;
+  audio.hunterWindup(hunter.x, hunter.x);
+  sonar.emit(map, hunter.x, hunter.y, {
+    rays: 72, maxDist: 175, speed: 520,
+    r: 255, g: 42, b: 75, strength: 1.0,
+  });
+  if (bot.notifyHunterSound) {
+    const info = getPortalInfo(map, player.x, player.y, hunter.x, hunter.y);
+    bot.notifyHunterSound(player.x, player.y, info.portalX, info.portalY, 1, 'windup');
+  }
+}
+
+function finishHunterMatch(won) {
+  mode = won ? 'sector_clear' : 'lose';
+  shake = won ? 10 : 12;
+  overlay.style.background = 'rgba(4, 5, 8, 0.42)';
+  startReplay(true);
+  const statsHtml = `
+    <span>Время: <strong>${elapsed.toFixed(1)}с</strong></span>
+    <span>Контр-пингов: <strong>${pingCount}</strong></span>
+    <span>Рынков: <strong>${hunterLunges}</strong></span>
+    <span>Услышано звуков: <strong>${hunterSoundsHeard}</strong></span>
+    <span>Рубильники: <strong>${map.switches.filter((s) => s.active).length}/${map.switches.length}</strong></span>
+  `;
+  if (won) {
+    logEvent(`ОХОТНИК ПОЙМАЛ БЕГЛЕЦА за ${elapsed.toFixed(1)}с! (рынков: ${hunterLunges}, пингов: ${pingCount})`);
+    lastReport = buildFullReport(`ПОБЕДА ОХОТНИКА | Сектор ${sectorIdx + 1} | Время: ${elapsed.toFixed(1)}с`);
+    showOverlay(
+      `SEED: ${map.seed} · РЕПЛЕЙ ОХОТЫ`,
+      'ПОЙМАЛ!',
+      'ИИ-беглец (SLAM 88%) обезврежен. На реплее виден твой багровый след и алый туман вероятностей.',
+      'Следующий сектор →',
+      '#34d399',
+      statsHtml,
+      true,
+      false,
+      true
+    );
+  } else {
+    logEvent(`БЕГЛЕЦ СБЕЖАЛ за ${elapsed.toFixed(1)}с! (рынков: ${hunterLunges}, пингов: ${pingCount})`);
+    lastReport = buildFullReport(`ПОРАЖЕНИЕ ОХОТНИКА | Сектор ${sectorIdx + 1} | Время: ${elapsed.toFixed(1)}с`);
+    showOverlay(
+      `SEED: ${map.seed} · РЕПЛЕЙ ОХОТЫ`,
+      'СБЕЖАЛ',
+      'Честный ИИ-беглец успел включить рубильники и уйти в открытую гермодверь.',
+      'Реванш на этом секторе',
+      '#ff2a4b',
+      statsHtml,
+      false,
+      false,
+      true
+    );
+  }
+}
+
+function updatePlayerHunter(dt, now) {
+  if (hunterPingCd > 0) hunterPingCd = Math.max(0, hunterPingCd - dt);
+  if (hunterLungeCd > 0) hunterLungeCd = Math.max(0, hunterLungeCd - dt);
+  if (hunterTurnSlip > 0) hunterTurnSlip = Math.max(0, hunterTurnSlip - dt);
+  if (hunterArc.timer > 0) hunterArc.timer = Math.max(0, hunterArc.timer - dt);
+
+  hunter.lastPortal = getPortalInfo(map, hunter.x, hunter.y, player.x, player.y);
+
+  // Tick honest passive Bayesian brain (strictly from heard sounds!)
+  if (passiveBrain) {
+    passiveBrain.x = hunter.x;
+    passiveBrain.y = hunter.y;
+    passiveBrain.silenceAge += dt;
+    if (passiveBrain.initialGrace > 0) passiveBrain.initialGrace = Math.max(0, passiveBrain.initialGrace - dt);
+    passiveBrain._tickBelief(dt, player, hunter.lastPortal.los);
+    const hCell = passiveBrain._cellAt(hunter.x, hunter.y);
+    passiveBrain.cutoffCell = passiveBrain._computeCutoffCell(hCell);
+  }
+
+  if (hunter.state === 'windup') {
+    hunter.windupTimer -= dt;
+    if (hunter.windupTimer <= 0) {
+      moveCircle(map, hunter, hunter.lungeDirX * 56, hunter.lungeDirY * 56, hunter.r);
+      if (Math.hypot(hunter.x - player.x, hunter.y - player.y) < hunter.r + player.r + 12) {
+        finishHunterMatch(true);
+        return;
+      }
+      hunter.state = 'recover';
+      hunter.recoverTimer = 0.85;
+      hunterLungeCd = 1.1;
+      shake = 5;
+    }
+    return;
+  }
+
+  if (hunter.state === 'recover') {
+    hunter.recoverTimer -= dt;
+    if (hunter.recoverTimer <= 0) hunter.state = 'patrol';
+    return;
+  }
+
+  const holdingListen = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+  let hx = 0, hy = 0;
+  if (keys['KeyW'] || keys['ArrowUp']) hy -= 1;
+  if (keys['KeyS'] || keys['ArrowDown']) hy += 1;
+  if (keys['KeyA'] || keys['ArrowLeft']) hx -= 1;
+  if (keys['KeyD'] || keys['ArrowRight']) hx += 1;
+  const hMoving = hx !== 0 || hy !== 0;
+
+  if (holdingListen) {
+    if (hunter.state !== 'listen') {
+      hunter.state = 'listen';
+      audio.hunterListenClick(hunter.x, { bfsTiles: 1, portalX: hunter.x, los: true });
+      sonar.emit(map, hunter.x, hunter.y, {
+        rays: 42, maxDist: 145, speed: 240, r: 251, g: 146, b: 60, strength: 0.52, bounce: false,
+      });
+      if (bot.notifyHunterSound) {
+        const info = getPortalInfo(map, player.x, player.y, hunter.x, hunter.y);
+        bot.notifyHunterSound(player.x, player.y, info.portalX, info.portalY, info.bfsTiles, 'listen');
+      }
+    }
+    hunterListenPulse -= dt;
+    if (hunterListenPulse <= 0) {
+      hunterListenPulse = 1.05;
+      sonar.emit(map, hunter.x, hunter.y, {
+        rays: 36, maxDist: 130, speed: 220, r: 251, g: 146, b: 60, strength: 0.35, bounce: false,
+      });
+    }
+  } else if (hunter.state === 'listen') {
+    hunter.state = 'patrol';
+  }
+
+  if (hMoving) {
+    const l = Math.hypot(hx, hy);
+    const ndx = hx / l;
+    const ndy = hy / l;
+    if (hunterPrevDx !== 0 || hunterPrevDy !== 0) {
+      if (ndx * hunterPrevDx + ndy * hunterPrevDy < 0.55) {
+        hunterTurnSlip = 0.20;
+        hunterStraightTime = 0;
+      } else {
+        hunterStraightTime = Math.min(1.8, hunterStraightTime + dt);
+      }
+    }
+    hunterPrevDx = ndx;
+    hunterPrevDy = ndy;
+
+    let speed = holdingListen ? 38 : (138 + hunterStraightTime * 19);
+    if (hunter.frenzy) speed *= 1.18;
+    if (hunterTurnSlip > 0) speed *= 0.72;
+    moveCircle(map, hunter, ndx * speed * dt, ndy * speed * dt, hunter.r);
+
+    hunter.stepTimer -= dt * (holdingListen ? 0.45 : (speed > 150 ? 1.5 : 1.0));
+    if (!holdingListen && hunter.stepTimer <= 0) {
+      hunter.stepTimer = 0.52;
+      audio.hunterStep(hunter.x, { bfsTiles: 2, portalX: hunter.x, los: true }, speed > 150 || hunter.frenzy);
+      sonar.emit(map, hunter.x, hunter.y, {
+        rays: 36, maxDist: speed > 150 ? 148 : 112, speed: 280,
+        r: 255, g: 42, b: 75, strength: speed > 150 ? 0.72 : 0.45, bounce: false,
+      });
+      if (bot.notifyHunterSound) {
+        const info = getPortalInfo(map, player.x, player.y, hunter.x, hunter.y);
+        bot.notifyHunterSound(player.x, player.y, info.portalX, info.portalY, info.bfsTiles, 'step');
+      }
+    }
+  } else {
+    hunterStraightTime = 0;
+  }
+
+  // Contact catch!
+  if (Math.hypot(hunter.x - player.x, hunter.y - player.y) < hunter.r + player.r + 3) {
+    finishHunterMatch(true);
+  }
+}
+
 function update(dt, now) {
   if (flashPing > 0) flashPing = Math.max(0, flashPing - dt);
   if (flashBolt > 0) flashBolt = Math.max(0, flashBolt - dt);
@@ -426,16 +732,20 @@ function update(dt, now) {
     replay.sampleTimer = 0.12;
     replay.playerPath.push({ x: player.x, y: player.y });
     replay.hunterPath.push({ x: hunter.x, y: hunter.y });
-    if (replay.hunterBeliefs && hunter.bel) {
-      let maxB = 1e-6;
-      for (let i = 0; i < hunter.bel.length; i++) if (hunter.bel[i] > maxB) maxB = hunter.bel[i];
-      const q = new Uint8Array(hunter.bel.length);
-      const inv = 255 / maxB;
-      for (let i = 0; i < hunter.bel.length; i++) {
-        const v = (hunter.bel[i] * inv) | 0;
-        if (v > 6) q[i] = v > 255 ? 255 : v;
+    if (replay.hunterBeliefs) {
+      const bSrc = passiveBrain ? passiveBrain.bel : hunter.bel;
+      const cSrc = passiveBrain ? passiveBrain.cutoffCell : hunter.cutoffCell;
+      if (bSrc) {
+        let maxB = 1e-6;
+        for (let i = 0; i < bSrc.length; i++) if (bSrc[i] > maxB) maxB = bSrc[i];
+        const q = new Uint8Array(bSrc.length);
+        const inv = 255 / maxB;
+        for (let i = 0; i < bSrc.length; i++) {
+          const v = (bSrc[i] * inv) | 0;
+          if (v > 6) q[i] = v > 255 ? 255 : v;
+        }
+        replay.hunterBeliefs.push({ b: q, c: cSrc });
       }
-      replay.hunterBeliefs.push({ b: q, c: hunter.cutoffCell });
     }
   }
 
@@ -443,7 +753,7 @@ function update(dt, now) {
   let running = !!(keys['ShiftLeft'] || keys['ShiftRight']);
   let holdingUse = !!keys['KeyE'];
 
-  if (botEnabled) {
+  if (botEnabled || role === 'hunter') {
     const act = bot.decide(dt, map, player, hunter, boltsLeft, jamTimer);
     ix = act.ix;
     iy = act.iy;
@@ -481,7 +791,8 @@ function update(dt, now) {
       sonar.emit(map, usingSwitch.x, usingSwitch.y, {
         rays: 52, maxDist: 165, speed: 340, r: 255, g: 183, b: 3, strength: 0.65, bounce: false,
       });
-      hunter.hear(usingSwitch.x, usingSwitch.y, 13, false);
+      if (role === 'hunter') hunterHearEvent(usingSwitch.x, usingSwitch.y, 13, [255, 183, 3], 72, 1.0, 'switchTick', 4);
+      else hunter.hear(usingSwitch.x, usingSwitch.y, 13, false);
     }
     statusLbl.textContent = `Включаю рубильник… ${Math.round(usingSwitch.progress * 100)}%`;
     statusLbl.style.color = '#ffb703';
@@ -496,7 +807,8 @@ function update(dt, now) {
       sonar.emit(map, usingSwitch.x, usingSwitch.y, {
         rays: 120, maxDist: 340, speed: 420, r: 255, g: 183, b: 3, strength: 1.0,
       });
-      hunter.hear(usingSwitch.x, usingSwitch.y, 20, false);
+      if (role === 'hunter') hunterHearEvent(usingSwitch.x, usingSwitch.y, 99, [255, 183, 3], 130, 1.8, 'switch', 0);
+      else hunter.hear(usingSwitch.x, usingSwitch.y, 20, false);
 
       if (map.switches.every((s) => s.active)) {
         map.exit.opening = true;
@@ -506,7 +818,8 @@ function update(dt, now) {
         sonar.emit(map, map.exit.x, map.exit.y, {
           rays: 130, maxDist: 360, speed: 400, r: 52, g: 211, b: 153, strength: 1.0,
         });
-        hunter.hear(map.exit.x, map.exit.y, 26, false);
+        if (role === 'hunter') hunterHearEvent(map.exit.x, map.exit.y, 99, [255, 42, 75], 150, 2.2, 'exit', 0);
+        else hunter.hear(map.exit.x, map.exit.y, 26, false);
       }
       updateHud();
     }
@@ -597,7 +910,8 @@ function update(dt, now) {
         sonar.emit(map, cc.x, cc.y, {
           rays: 120, maxDist: 360, speed: 460, r: 234, g: 255, b: 0, strength: 1.0,
         });
-        hunter.hearCocoonBlast(cc.x, cc.y);
+        if (role === 'hunter') hunterHearEvent(cc.x, cc.y, 99, [234, 255, 0], 140, 1.8, 'cocoon', 0);
+        else hunter.hearCocoonBlast(cc.x, cc.y);
       }
     }
   }
@@ -629,17 +943,20 @@ function update(dt, now) {
         sonar.emit(map, player.x, player.y, {
           rays: 72, maxDist: running ? 260 : 195, speed: 400, r: 220, g: 210, b: 255, strength: 0.85,
         });
-        hunter.hear(player.x, player.y, running ? 16 : 12, false);
+        if (role === 'hunter') hunterHearEvent(player.x, player.y, running ? 16 : 12, [216, 180, 254], 88, 1.35, 'glass', 10);
+        else hunter.hear(player.x, player.y, running ? 16 : 12, false);
       } else if (running) {
         sonar.emit(map, player.x, player.y, {
           rays: 56, maxDist: 210, speed: 380, r: 255, g: 183, b: 3, strength: 0.72,
         });
-        hunter.hear(player.x, player.y, 13, false);
+        if (role === 'hunter') hunterHearEvent(player.x, player.y, 13, [251, 146, 60], 68, 1.05, 'sprint', 12);
+        else hunter.hear(player.x, player.y, 13, false);
       } else {
         sonar.emit(map, player.x, player.y, {
           rays: 28, maxDist: 64, speed: 220, r: 92, g: 225, b: 230, strength: 0.3, bounce: false,
         });
-        hunter.hear(player.x, player.y, 2.0, false);
+        if (role === 'hunter') hunterHearEvent(player.x, player.y, 2.0, [255, 100, 120], 42, 0.75, 'quiet', 22);
+        else hunter.hear(player.x, player.y, 2.0, false);
       }
     }
   }
@@ -673,15 +990,23 @@ function update(dt, now) {
     }
 
     if (hitCocoon || isWall(map, Math.floor(nx / TILE), Math.floor(ny / TILE)) || b.life <= 0) {
-      const bPortal = getPortalInfo(map, player.x, player.y, b.x, b.y);
-      audio.boltClang(player.x, bPortal.portalX, bPortal.los, bPortal.bfsTiles);
+      if (role === 'hunter') {
+        const bPortal = getPortalInfo(map, hunter.x, hunter.y, b.x, b.y);
+        audio.boltClang(hunter.x, bPortal.portalX, bPortal.los, bPortal.bfsTiles);
+        hunterHearEvent(b.x, b.y, 24, [255, 196, 61], 102, 1.5, 'bolt', 0);
+        if (passiveBrain) passiveBrain.hearBolt(b.x, b.y, 0, 0, player, audio, { emit() {} });
+        if (bot.notifyBoltReaction) bot.notifyBoltReaction('fooled', b.x, b.y);
+      } else {
+        const bPortal = getPortalInfo(map, player.x, player.y, b.x, b.y);
+        audio.boltClang(player.x, bPortal.portalX, bPortal.los, bPortal.bfsTiles);
+      }
       sonar.emit(map, b.x, b.y, {
         rays: 128, maxDist: 330, speed: 440, r: 255, g: 183, b: 3, strength: 1.0,
       });
       replay.events.push({ idx: replay.playerPath.length - 1, x: b.x, y: b.y, color: '#fbbf24' });
       droppedBolts.push({ x: b.x, y: b.y });
       if (bot.observeBoltImpact) bot.observeBoltImpact(map, b.x, b.y);
-      if (!hitCocoon) {
+      if (!hitCocoon && role !== 'hunter') {
         const reaction = hunter.hearBolt(b.x, b.y, b.throwX, b.throwY, player, audio, sonar);
         if (bot.notifyBoltReaction) bot.notifyBoltReaction(reaction, b.x, b.y);
         logEvent(`БОЛТ ${cellStr(b.throwX, b.throwY)}→${cellStr(b.x, b.y)} | реакция: ${reaction}`);
@@ -702,6 +1027,10 @@ function update(dt, now) {
 
   // Escape check
   if (map.exit.open && Math.hypot(player.x - map.exit.x, player.y - map.exit.y) < 22) {
+    if (role === 'hunter') {
+      finishHunterMatch(false);
+      return;
+    }
     mode = 'sector_clear';
     const clearedDepth = sectorIdx + 1;
     if (clearedDepth > bestDepth) {
@@ -737,10 +1066,44 @@ function update(dt, now) {
   }
 
   sonar.update(dt, now, map, player, moving, hunter, () => {
-    logEvent(`КОНТР-ПИНГ ЗАСЁК ИГРОКА ${cellStr(player.x, player.y)}!`);
-    hunter.hear(player.x, player.y, 99, true);
-    shake = 7;
+    if (role === 'hunter') {
+      hunterHearEvent(player.x, player.y, 99, [92, 225, 230], 110, 1.6, 'ping', 0);
+      if (passiveBrain) passiveBrain.hear(player.x, player.y, 99, true);
+      statusLbl.textContent = 'КОНТР-ПИНГ ЗАСЁК БЕГЛЕЦА!';
+      statusLbl.style.color = '#5ce1e6';
+      shake = 5;
+    } else {
+      logEvent(`КОНТР-ПИНГ ЗАСЁК ИГРОКА ${cellStr(player.x, player.y)}!`);
+      hunter.hear(player.x, player.y, 99, true);
+      shake = 7;
+    }
   });
+
+  if (role === 'hunter') {
+    updatePlayerHunter(dt, now);
+    if (mode !== 'playing') return;
+    if (hunter.state === 'listen') {
+      statusLbl.textContent = 'ПРОСЛУШКА · +40% СЛУХ (ТИХИЕ ШАГИ ВИДНЫ)';
+      statusLbl.style.color = '#fb923c';
+    } else if (hunter.state === 'recover') {
+      statusLbl.textContent = 'ПРОМАХ! ОГЛУШЕНИЕ…';
+      statusLbl.style.color = '#94a3b8';
+    } else if (hunter.state === 'windup') {
+      statusLbl.textContent = 'РЫВОК!';
+      statusLbl.style.color = '#ff2a4b';
+    } else if (map.exit.opening || map.exit.open) {
+      statusLbl.textContent = 'СИРЕНА! БЕГЛЕЦ РВЁТСЯ К ВЫХОДУ!';
+      statusLbl.style.color = '#ff2a4b';
+    } else if (hunterPingCd > 0) {
+      statusLbl.textContent = `КОНТР-ПИНГ: ${hunterPingCd.toFixed(1)}с`;
+      statusLbl.style.color = '#94a3b8';
+    } else {
+      statusLbl.textContent = 'ОХОТА · ПРОБЕЛ — ПИНГ · ПКМ — РЫВОК · SHIFT — СЛУХ';
+      statusLbl.style.color = '#fda4af';
+    }
+    updateHud();
+    return;
+  }
 
   hunter.update(dt, player, audio, sonar, now, () => {
     mode = 'lose';
@@ -830,7 +1193,14 @@ canvas.addEventListener('pointerdown', (e) => {
   audio.unlock();
   updateMouseWorld(e);
   if (mode !== 'playing') return;
-  if (e.button === 2) {
+  if (role === 'hunter') {
+    if (e.button === 2) {
+      e.preventDefault();
+      doHunterLunge();
+    } else {
+      doHunterPing();
+    }
+  } else if (e.button === 2) {
     e.preventDefault();
     throwBolt();
   } else {
@@ -843,15 +1213,20 @@ window.addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
     e.preventDefault();
   }
+  // On death or sector_clear in runner mode, keep Space guard; in hunter mode, rematch keeps seed cleanly
   if (e.code === 'Space') {
     audio.unlock();
     if (mode === 'idle') loadSector(sectorIdx, true);
-    else if (mode === 'lose' && overlayLock <= 0) loadSector(sectorIdx, true, replay.revealFull ? randomSeed() : null);
+    else if (mode === 'lose' && overlayLock <= 0) loadSector(sectorIdx, true, (role !== 'hunter' && replay.revealFull) ? randomSeed() : null);
     else if (mode === 'sector_clear' && overlayLock <= 0) loadSector(sectorIdx + 1, true);
-    else if (mode === 'playing') doPing();
+    else if (mode === 'playing') {
+      if (role === 'hunter') doHunterPing();
+      else doPing();
+    }
   } else if (e.code === 'KeyF') {
     audio.unlock();
-    throwBolt();
+    if (role === 'hunter') doHunterLunge();
+    else throwBolt();
   } else if (e.code === 'KeyH') {
     showHunterBrain = !showHunterBrain;
     updateHud();
@@ -875,7 +1250,7 @@ ovCopyBtn.addEventListener('click', async () => {
 ovBtn.addEventListener('click', () => {
   audio.unlock();
   if (mode === 'sector_clear') loadSector(sectorIdx + 1, true);
-  else if (mode === 'lose' && replay.revealFull) loadSector(sectorIdx, true, randomSeed());
+  else if (mode === 'lose' && role !== 'hunter' && replay.revealFull) loadSector(sectorIdx, true, randomSeed());
   else loadSector(sectorIdx, true);
 });
 
@@ -889,6 +1264,17 @@ ovRevealBtn.addEventListener('click', () => {
 ovRetryBtn.addEventListener('click', () => {
   audio.unlock();
   loadSector(sectorIdx, true);
+});
+
+roleBtn.addEventListener('click', () => {
+  role = role === 'runner' ? 'hunter' : 'runner';
+  localStorage.setItem('blind-sonar-role', role);
+  audio.unlock();
+  if (role === 'hunter' && slamWeights && !(bot instanceof SlamBotController)) {
+    bot = new SlamBotController(slamWeights);
+  }
+  loadSector(sectorIdx, true);
+  updateHud();
 });
 
 hunterBtn.addEventListener('click', () => {
@@ -957,8 +1343,12 @@ function loop(nowMs) {
   renderScene(ctx, cw, ch, {
     map, player, hunter, sonar, bolts: flyingBolts, droppedBolts,
     now: nowSec, shake, jamTimer, replay, mode, mouseWorld, boltsLeft,
-    slamBot: botEnabled && bot && bot.fog ? bot : null,
+    slamBot: role !== 'hunter' && botEnabled && bot && bot.fog ? bot : null,
     showHunterBrain,
+    role,
+    brainRef: passiveBrain,
+    hunterArc,
+    lungeCd: hunterLungeCd,
   });
   requestAnimationFrame(loop);
 }

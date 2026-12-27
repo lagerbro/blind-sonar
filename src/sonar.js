@@ -4,11 +4,17 @@ export class SonarSystem {
   constructor() {
     this.waves = [];
     this.ghosts = []; // Frozen delayed hunter silhouettes { x, y, life, maxLife, r }
+    this.ripples = []; // Acoustic sound ripples for Hunter mode { x, y, r, g, b, radius, maxR, life, maxLife }
   }
 
   clear() {
     this.waves.length = 0;
     this.ghosts.length = 0;
+    this.ripples.length = 0;
+  }
+
+  emitRipple(x, y, r, g, b, maxR = 64, dur = 1.15, lineWidth = 2.2) {
+    this.ripples.push({ x, y, r, g, b, radius: 6, maxR, life: dur, maxLife: dur, lineWidth });
   }
 
   emit(map, ox, oy, opts) {
@@ -110,10 +116,19 @@ export class SonarSystem {
     map.exit.resonance = Math.max(0, map.exit.resonance - dt);
     map.exit.edgeHint = Math.max(0, map.exit.edgeHint - dt);
 
-    // Decay frozen hunter silhouettes
+    // Decay frozen silhouettes
     for (let i = this.ghosts.length - 1; i >= 0; i--) {
       this.ghosts[i].life -= dt;
       if (this.ghosts[i].life <= 0) this.ghosts.splice(i, 1);
+    }
+
+    // Expand & fade acoustic ripples (Hunter mode)
+    for (let i = this.ripples.length - 1; i >= 0; i--) {
+      const rp = this.ripples[i];
+      rp.life -= dt;
+      const t = 1 - Math.max(0, rp.life / rp.maxLife);
+      rp.radius = 6 + (rp.maxR - 6) * (1 - (1 - t) * (1 - t));
+      if (rp.life <= 0) this.ripples.splice(i, 1);
     }
 
     // Advance traveling waves
@@ -200,6 +215,7 @@ export class SonarSystem {
               r: hunter.r,
               life: 1.25,
               maxLife: 1.25,
+              color: '#ff2a4b',
             });
           }
         }
@@ -212,6 +228,14 @@ export class SonarSystem {
           w.checkedPlayer = true;
           if (hasLineOfSight(map, w.ox, w.oy, player.x, player.y)) {
             if (playerMoving) {
+              this.ghosts.push({
+                x: player.x,
+                y: player.y,
+                r: player.r,
+                life: 1.6,
+                maxLife: 1.6,
+                color: '#5ce1e6',
+              });
               onCounterPingHit();
             }
           }

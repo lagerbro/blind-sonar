@@ -1,7 +1,9 @@
 import { TILE, WORLD_W, WORLD_H, COLS, ROWS } from './map.js';
 
 export function renderScene(ctx, cw, ch, state) {
-  const { map, player, hunter, sonar, bolts, droppedBolts, now, shake, jamTimer, replay, mode, mouseWorld, boltsLeft, slamBot, showHunterBrain } = state;
+  const { map, player, hunter, sonar, bolts, droppedBolts, now, shake, jamTimer, replay, mode, mouseWorld, boltsLeft, slamBot, showHunterBrain, role = 'runner', brainRef = null, hunterArc = null, lungeCd = 0 } = state;
+  const isHunterRole = role === 'hunter';
+  const focus = isHunterRole ? hunter : player;
 
   ctx.globalCompositeOperation = 'source-over';
   ctx.fillStyle = '#040508';
@@ -22,19 +24,25 @@ export function renderScene(ctx, cw, ch, state) {
     return;
   }
 
-  // Cut walking ambient sight down to ~1.2 tiles (48px) — must ping to navigate!
-  const pg = ctx.createRadialGradient(player.x, player.y, 0, player.x, player.y, 48);
-  pg.addColorStop(0, 'rgba(92, 225, 230, 0.13)');
-  pg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  // Cut walking ambient sight down to ~1.2-1.4 tiles (crimson aura when playing Hunter!)
+  const auraR = isHunterRole ? (hunter.state === 'listen' ? 88 : 58) : 48;
+  const pg = ctx.createRadialGradient(focus.x, focus.y, 0, focus.x, focus.y, auraR);
+  if (isHunterRole) {
+    pg.addColorStop(0, hunter.state === 'listen' ? 'rgba(255, 68, 96, 0.22)' : 'rgba(255, 42, 75, 0.16)');
+    pg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  } else {
+    pg.addColorStop(0, 'rgba(92, 225, 230, 0.13)');
+    pg.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  }
   ctx.fillStyle = pg;
   ctx.beginPath();
-  ctx.arc(player.x, player.y, 48, 0, Math.PI * 2);
+  ctx.arc(focus.x, focus.y, auraR, 0, Math.PI * 2);
   ctx.fill();
 
   // Floor surfaces: individual glass shards sparkle even around corners!
   for (let i = 0; i < map.glassTiles.length; i++) {
     const gt = map.glassTiles[i];
-    const nearP = Math.hypot(gt.x + TILE * 0.5 - player.x, gt.y + TILE * 0.5 - player.y) < 62 ? 0.42 : 0;
+    const nearP = Math.hypot(gt.x + TILE * 0.5 - focus.x, gt.y + TILE * 0.5 - focus.y) < 62 ? 0.42 : 0;
     const gBase = Math.max(gt.glow, nearP);
     if (gBase > 0.04) {
       ctx.fillStyle = `rgba(210, 200, 255, ${gBase * 0.14})`;
@@ -42,7 +50,7 @@ export function renderScene(ctx, cw, ch, state) {
     }
     for (let j = 0; j < gt.shards.length; j++) {
       const sh = gt.shards[j];
-      const nearSh = Math.hypot(sh.x - player.x, sh.y - player.y) < 58 ? 0.5 : 0;
+      const nearSh = Math.hypot(sh.x - focus.x, sh.y - focus.y) < 58 ? 0.5 : 0;
       const sg = Math.max(sh.glow, nearSh);
       if (sg < 0.04) continue;
       ctx.strokeStyle = `rgba(235, 230, 255, ${sg * 0.85})`;
@@ -56,7 +64,7 @@ export function renderScene(ctx, cw, ch, state) {
 
   for (let i = 0; i < map.mossTiles.length; i++) {
     const mt = map.mossTiles[i];
-    const nearP = Math.hypot(mt.x + TILE * 0.5 - player.x, mt.y + TILE * 0.5 - player.y) < 60 ? 0.35 : 0;
+    const nearP = Math.hypot(mt.x + TILE * 0.5 - focus.x, mt.y + TILE * 0.5 - focus.y) < 60 ? 0.35 : 0;
     const g = Math.max(mt.glow, nearP);
     if (g < 0.04) continue;
     ctx.fillStyle = `rgba(45, 190, 130, ${g * 0.18})`;
@@ -168,13 +176,14 @@ export function renderScene(ctx, cw, ch, state) {
     ctx.restore();
   }
 
-  // Switches: INVISIBLE in darkness unless pinged (2.0s resonance) or standing right beside them!
+  // Switches: Hunter knows where switches are faintly! Runner sees them only via sonar/proximity.
   for (let i = 0; i < map.switches.length; i++) {
     const sw = map.switches[i];
-    const distP = Math.hypot(sw.x - player.x, sw.y - player.y);
+    const distP = Math.hypot(sw.x - focus.x, sw.y - focus.y);
     const nearA = distP < 50 ? (1 - distP / 50) * 0.9 : 0;
     const resA = sw.resonance > 0 ? Math.min(1, sw.resonance / 0.8) : 0;
-    const baseA = sw.active ? Math.max(0.15, sw.reveal * 0.6) : Math.max(nearA, resA, sw.reveal * 0.7);
+    const hunterMemA = isHunterRole ? (sw.active ? 0.25 : 0.42) : 0;
+    const baseA = sw.active ? Math.max(0.15, sw.reveal * 0.6, hunterMemA) : Math.max(nearA, resA, sw.reveal * 0.7, hunterMemA);
     if (baseA < 0.04) continue;
     ctx.save();
     ctx.translate(sw.x, sw.y);
@@ -183,7 +192,7 @@ export function renderScene(ctx, cw, ch, state) {
     ctx.arc(0, 0, sw.active ? 7 : 6 + pulse * 2.2, 0, Math.PI * 2);
     ctx.fill();
 
-    if (sw.progress > 0 && !sw.active) {
+    if (sw.progress > 0 && !sw.active && (!isHunterRole || distP < 120)) {
       ctx.strokeStyle = '#ffb703';
       ctx.lineWidth = 3;
       ctx.beginPath();
@@ -191,8 +200,8 @@ export function renderScene(ctx, cw, ch, state) {
       ctx.stroke();
     }
 
-    // Floating [E] context marker when in interaction range
-    if (!sw.active && distP < 36) {
+    // Floating [E] context marker when runner is in interaction range
+    if (!isHunterRole && !sw.active && distP < 36) {
       ctx.fillStyle = 'rgba(255, 183, 3, 0.95)';
       ctx.font = 'bold 11px ui-monospace, SFMono-Regular, monospace';
       ctx.textAlign = 'center';
@@ -201,14 +210,15 @@ export function renderScene(ctx, cw, ch, state) {
     ctx.restore();
   }
 
-  // Exit door: INVISIBLE until pinged, nearby, or already roaring open!
+  // Exit door: Hunter always knows faint outline of their labyrinth exit!
   const ex = map.exit;
-  const distEx = Math.hypot(ex.x - player.x, ex.y - player.y);
+  const distEx = Math.hypot(ex.x - focus.x, ex.y - focus.y);
   const exNear = distEx < 54 ? (1 - distEx / 54) * 0.85 : 0;
   const exRes = ex.resonance > 0 ? Math.min(1, ex.resonance / 0.8) : 0;
+  const exHunterA = isHunterRole ? 0.36 : 0;
   const exAlpha = (ex.open || ex.opening)
     ? 0.88 + pulse * 0.12
-    : Math.max(exNear, exRes, ex.reveal * 0.65);
+    : Math.max(exNear, exRes, ex.reveal * 0.65, exHunterA);
   if (exAlpha >= 0.04) {
     ctx.save();
     ctx.translate(ex.x, ex.y);
@@ -246,71 +256,150 @@ export function renderScene(ctx, cw, ch, state) {
     ctx.fill();
   }
 
-  // Frozen delayed hunter ghost silhouettes
+  // Frozen delayed silhouettes (hunter for runner, moving runner for hunter counter-ping!)
   for (let i = 0; i < sonar.ghosts.length; i++) {
     const gh = sonar.ghosts[i];
+    const showGhost = isHunterRole ? gh.color === '#5ce1e6' : gh.color !== '#5ce1e6';
+    if (!showGhost) continue;
     const a = Math.max(0, gh.life / gh.maxLife);
+    const isCyan = gh.color === '#5ce1e6';
     ctx.save();
-    ctx.globalAlpha = a * 0.85;
-    ctx.strokeStyle = '#ff2a4b';
-    ctx.lineWidth = 2;
+    ctx.globalAlpha = a * 0.9;
+    ctx.strokeStyle = isCyan ? '#5ce1e6' : '#ff2a4b';
+    ctx.lineWidth = 2.2;
     ctx.beginPath();
-    ctx.arc(gh.x, gh.y, gh.r + 2, 0, Math.PI * 2);
+    ctx.arc(gh.x, gh.y, gh.r + 3, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = 'rgba(255, 42, 75, 0.38)';
+    ctx.fillStyle = isCyan ? 'rgba(92, 225, 230, 0.42)' : 'rgba(255, 42, 75, 0.38)';
     ctx.beginPath();
     ctx.arc(gh.x, gh.y, gh.r - 1, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
-  // Direct close-range LOS hunter visual (or bright windup / annoyed pause!)
+  // Acoustic sound ripples (visible through darkness in Hunter mode!)
+  if (isHunterRole && sonar.ripples) {
+    for (let i = 0; i < sonar.ripples.length; i++) {
+      const rp = sonar.ripples[i];
+      const a = Math.max(0, rp.life / rp.maxLife);
+      ctx.save();
+      ctx.strokeStyle = `rgba(${rp.r}, ${rp.g}, ${rp.b}, ${a * 0.85})`;
+      ctx.lineWidth = rp.lineWidth;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, rp.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
   const distP = Math.hypot(hunter.x - player.x, hunter.y - player.y);
-  const showDirect = hunter.state === 'windup' || hunter.state === 'pause' || (hunter.lastPortal.los && distP < 120);
-  if (showDirect) {
-    const vis = (hunter.state === 'windup' || hunter.state === 'pause') ? 1 : Math.max(0, 1 - distP / 120);
+
+  if (isHunterRole) {
+    // Runner ONLY visible to human Hunter in close LOS breathing range (< 64px)!
+    if (hunter.lastPortal.los && distP < 64) {
+      const vis = Math.max(0.25, 1 - distP / 64);
+      ctx.save();
+      ctx.globalAlpha = vis;
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#5ce1e6';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(player.x, player.y, player.r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Lunge cursor reticle (crimson!)
+    if (mode === 'playing' && mouseWorld) {
+      const ready = lungeCd <= 0 && hunter.state !== 'recover';
+      ctx.save();
+      ctx.strokeStyle = ready ? 'rgba(255, 68, 96, 0.72)' : 'rgba(148, 163, 184, 0.35)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(mouseWorld.x, mouseWorld.y, 8, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = ready ? 'rgba(255, 68, 96, 0.85)' : 'rgba(148, 163, 184, 0.45)';
+      ctx.beginPath();
+      ctx.arc(mouseWorld.x, mouseWorld.y, 2, 0, Math.PI * 2);
+      ctx.fill();
+      if (hunter.state === 'windup') {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.8)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(hunter.x, hunter.y);
+        ctx.lineTo(hunter.x + hunter.lungeDirX * 56, hunter.y + hunter.lungeDirY * 56);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Playable Hunter body
     ctx.save();
-    ctx.globalAlpha = vis;
-    ctx.fillStyle = hunter.state === 'windup' ? '#ffffff' : (hunter.state === 'pause' ? '#fb923c' : '#ff2a4b');
+    ctx.fillStyle = hunter.state === 'windup' ? '#ffffff' : (hunter.state === 'recover' ? '#94a3b8' : '#ff2a4b');
     ctx.beginPath();
     ctx.arc(hunter.x, hunter.y, hunter.r + (hunter.state === 'windup' ? 3 : 0), 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = hunter.state === 'pause' ? '#fb923c' : '#ff2a4b';
-    ctx.lineWidth = hunter.state === 'windup' ? 4 : 2;
+    ctx.strokeStyle = hunter.state === 'listen'
+      ? 'rgba(251, 146, 60, 0.95)'
+      : hunter.state === 'recover'
+        ? 'rgba(148, 163, 184, 0.7)'
+        : 'rgba(255, 110, 130, 0.85)';
+    ctx.lineWidth = hunter.state === 'listen' ? 2.5 : 1.6;
     ctx.beginPath();
-    ctx.arc(hunter.x, hunter.y, hunter.r + 7 + pulse * 4, 0, Math.PI * 2);
+    ctx.arc(hunter.x, hunter.y, hunter.r + (hunter.state === 'listen' ? 8 + pulse * 6 : 3), 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
-  }
+  } else {
+    // Direct close-range LOS hunter visual (or bright windup / annoyed pause!)
+    const showDirect = hunter.state === 'windup' || hunter.state === 'pause' || (hunter.lastPortal.los && distP < 120);
+    if (showDirect) {
+      const vis = (hunter.state === 'windup' || hunter.state === 'pause') ? 1 : Math.max(0, 1 - distP / 120);
+      ctx.save();
+      ctx.globalAlpha = vis;
+      ctx.fillStyle = hunter.state === 'windup' ? '#ffffff' : (hunter.state === 'pause' ? '#fb923c' : '#ff2a4b');
+      ctx.beginPath();
+      ctx.arc(hunter.x, hunter.y, hunter.r + (hunter.state === 'windup' ? 3 : 0), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = hunter.state === 'pause' ? '#fb923c' : '#ff2a4b';
+      ctx.lineWidth = hunter.state === 'windup' ? 4 : 2;
+      ctx.beginPath();
+      ctx.arc(hunter.x, hunter.y, hunter.r + 7 + pulse * 4, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
 
-  // Subtle amber cursor ring (NOT a line from player — avoids looking like a broken compass!)
-  if (mode === 'playing' && boltsLeft > 0 && mouseWorld) {
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 183, 3, 0.5)';
-    ctx.lineWidth = 1.4;
+    // Subtle amber cursor ring (NOT a line from player — avoids looking like a broken compass!)
+    if (mode === 'playing' && boltsLeft > 0 && mouseWorld) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 183, 3, 0.5)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(mouseWorld.x, mouseWorld.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 183, 3, 0.65)';
+      ctx.beginPath();
+      ctx.arc(mouseWorld.x, mouseWorld.y, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // Player dot
+    ctx.fillStyle = '#e0f2fe';
     ctx.beginPath();
-    ctx.arc(mouseWorld.x, mouseWorld.y, 7, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = 'rgba(255, 183, 3, 0.65)';
-    ctx.beginPath();
-    ctx.arc(mouseWorld.x, mouseWorld.y, 1.8, 0, Math.PI * 2);
+    ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.restore();
+    ctx.strokeStyle = 'rgba(92, 225, 230, 0.7)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(player.x, player.y, player.r + 2.5, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
-  // Player dot
-  ctx.fillStyle = '#e0f2fe';
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(92, 225, 230, 0.7)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, player.r + 2.5, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Subtle live Fog-of-War SLAM mental map overlay when bot is active
-  if (slamBot && slamBot.fog && mode === 'playing') {
+  // Subtle live Fog-of-War SLAM mental map overlay when runner bot is active (NEVER in Hunter role!)
+  if (!isHunterRole && slamBot && slamBot.fog && mode === 'playing') {
     const cells = slamBot.fog.cells;
     const hz = slamBot.fog.hazards;
     for (let r = 0; r < ROWS; r++) {
@@ -364,9 +453,10 @@ export function renderScene(ctx, cw, ch, state) {
     }
   }
 
-  // Live HunterBayesAI belief map overlay (toggle with [H])
-  if (showHunterBrain && hunter && hunter.bel && mode === 'playing') {
-    const bel = hunter.bel;
+  // Live HunterBayesAI belief map overlay (toggle with [H] — uses passive brain in Hunter role!)
+  const activeBrain = brainRef || hunter;
+  if (showHunterBrain && activeBrain && activeBrain.bel && mode === 'playing') {
+    const bel = activeBrain.bel;
     let maxB = 1e-6;
     for (let i = 0; i < bel.length; i++) if (bel[i] > maxB) maxB = bel[i];
     for (let r = 0; r < ROWS; r++) {
@@ -377,9 +467,9 @@ export function renderScene(ctx, cw, ch, state) {
         ctx.fillRect(c * TILE + 2, r * TILE + 2, TILE - 4, TILE - 4);
       }
     }
-    if (hunter.cutoffCell >= 0) {
-      const cr = (hunter.cutoffCell / COLS) | 0;
-      const cc = hunter.cutoffCell - cr * COLS;
+    if (activeBrain.cutoffCell >= 0) {
+      const cr = (activeBrain.cutoffCell / COLS) | 0;
+      const cc = activeBrain.cutoffCell - cr * COLS;
       ctx.save();
       ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
       ctx.lineWidth = 2;
@@ -394,9 +484,9 @@ export function renderScene(ctx, cw, ch, state) {
       ctx.stroke();
       ctx.restore();
     }
-    if (hunter.estThrowCell >= 0) {
-      const tr = (hunter.estThrowCell / COLS) | 0;
-      const tc = hunter.estThrowCell - tr * COLS;
+    if (activeBrain.estThrowCell >= 0) {
+      const tr = (activeBrain.estThrowCell / COLS) | 0;
+      const tc = activeBrain.estThrowCell - tr * COLS;
       ctx.strokeStyle = 'rgba(251, 146, 60, 0.75)';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -410,12 +500,12 @@ export function renderScene(ctx, cw, ch, state) {
 
   ctx.restore();
 
-  // Faint directional edge arcs when player pings and an objective is outside ping range!
+  // Faint directional edge arcs (objective hints for runner, loud sound / siren hints for hunter!)
   if (mode === 'playing') {
     const drawEdgeArc = (tx, ty, hint, rCol, gCol, bCol) => {
       if (hint <= 0.02) return;
-      const sx = player.x * scale + offX;
-      const sy = player.y * scale + offY;
+      const sx = focus.x * scale + offX;
+      const sy = focus.y * scale + offY;
       const exS = tx * scale + offX;
       const eyS = ty * scale + offY;
       const ang = Math.atan2(eyS - sy, exS - sx);
@@ -431,20 +521,29 @@ export function renderScene(ctx, cw, ch, state) {
       ctx.stroke();
       ctx.restore();
     };
-    const needSwitches = map.switches.some((s) => !s.active);
-    if (needSwitches) {
-      for (let i = 0; i < map.switches.length; i++) {
-        const sw = map.switches[i];
-        if (!sw.active) drawEdgeArc(sw.x, sw.y, sw.edgeHint, 255, 183, 3);
+    if (isHunterRole) {
+      if (hunterArc && hunterArc.timer > 0) {
+        drawEdgeArc(hunterArc.x, hunterArc.y, hunterArc.timer, hunterArc.r, hunterArc.g, hunterArc.b);
+      }
+      if (map.exit.opening || map.exit.open) {
+        drawEdgeArc(map.exit.x, map.exit.y, 1.0, 255, 42, 75);
       }
     } else {
-      drawEdgeArc(map.exit.x, map.exit.y, map.exit.edgeHint, 52, 211, 153);
+      const needSwitches = map.switches.some((s) => !s.active);
+      if (needSwitches) {
+        for (let i = 0; i < map.switches.length; i++) {
+          const sw = map.switches[i];
+          if (!sw.active) drawEdgeArc(sw.x, sw.y, sw.edgeHint, 255, 183, 3);
+        }
+      } else {
+        drawEdgeArc(map.exit.x, map.exit.y, map.exit.edgeHint, 52, 211, 153);
+      }
     }
   }
 
   // Directional BFS portal vignette
   const bfsTiles = hunter.lastPortal.bfsTiles;
-  if (bfsTiles >= 0 && bfsTiles <= 7 && mode === 'playing') {
+  if (!isHunterRole && bfsTiles >= 0 && bfsTiles <= 7 && mode === 'playing') {
     const danger = Math.max(0, 1 - bfsTiles / 7);
     const vx = (hunter.lastPortal.portalX - player.x) * scale + offX;
     const vy = (hunter.lastPortal.portalY - player.y) * scale + offY;
